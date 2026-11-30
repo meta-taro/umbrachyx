@@ -1981,7 +1981,17 @@ So a table can be declared to keep no history at all.
   64 clients against 85,281, and not looking for the turn gave 82,359;
   one serving thread gave 87,367 there and less than two everywhere
   the client had processors of its own
-  (`ci-runner-waiting.csv` in the folder below). Syncing on
+  (`ci-runner-waiting.csv` in the folder below). One round in four then
+  still had a write that waited a sync's length. Counted in the server
+  ([`bench/results/2026-11-30-ci-runner-puts-queued-behind-a-sync/`](../bench/results/2026-11-30-ci-runner-puts-queued-behind-a-sync/)),
+  two or three puts for each sync looked for the turn after the sync
+  had taken it and before it had made the place beside the store, found
+  a turn that may wait for the disk, and queued behind it. The turn now
+  says, from the moment it is taken, that it was taken to write held
+  puts, and a put that finds it so looks for that place for as long as
+  it would look for the turn. On a runner whose syncs took 19 to 39 ms,
+  the slowest write from 64 and 256 clients was 1.0 to 5.1 ms in eight
+  rounds of eight. Syncing on
   a thread of its own, the store let go, would have done as much and
   touched what every other write relies on — a record is in the log
   when it is durable — so it was not tried. On a CI runner of four

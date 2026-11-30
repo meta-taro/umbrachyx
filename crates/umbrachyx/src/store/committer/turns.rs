@@ -56,6 +56,10 @@ pub(super) struct Queue {
     /// takes, or longer: every turn but one taken to hold puts, or to
     /// write a queue that has only such puts in it so far.
     is_long: bool,
+    /// Whether whoever has the turn took it to write the puts held
+    /// ahead of the disk: puts that come meanwhile are held beside the
+    /// store, so a put that finds this turn need not join the queue.
+    is_for_held_puts: bool,
     /// How many of the jobs queued wait for the disk.
     long_jobs: usize,
     /// How many threads wait to be told that a turn ended.
@@ -68,6 +72,15 @@ pub(super) struct Queue {
 /// How long a backup's turn waits for a writer to take its own first.
 const LET_A_WRITER_GO: Duration = Duration::from_millis(10);
 
+/// What [`Turns::take_if_idle`] found.
+pub(super) enum Looked<'a> {
+    Free(Turn<'a>),
+    /// Somebody has the turn, or something is queued.
+    Taken,
+    /// Somebody has it to write the puts held ahead of the disk.
+    HeldPutsAreWritten,
+}
+
 /// The turn to write, held by one thread at a time. Dropping it, also by a
 /// panic, lets the next one take it.
 pub(super) struct Turn<'a>(pub(super) &'a Turns);
@@ -77,6 +90,7 @@ impl Drop for Turn<'_> {
         let mut queue = lock(&self.0.queue);
         queue.is_taken = false;
         queue.is_long = false;
+        queue.is_for_held_puts = false;
         // Telling costs a system call on some systems even when nobody
         // listens, and a thread that answers puts itself ends a turn
         // for every connection it reads.
@@ -131,23 +145,37 @@ impl Turns {
     /// as long as the disk takes, or a write that waits for the disk is
     /// queued: looking through a sync kept every connection of the
     /// thread waiting, its reads too.
-    pub(super) fn take_if_idle(&self, at_most: Duration) -> Option<Turn<'_>> {
+    pub(super) fn take_if_idle(&self, at_most: Duration) -> Looked<'_> {
         let since = Instant::now();
         loop {
             let mut queue = lock(&self.queue);
+            if queue.is_taken && queue.is_for_held_puts {
+                return Looked::HeldPutsAreWritten;
+            }
             if queue.long_jobs > 0 || (queue.is_taken && queue.is_long) {
-                return None;
+                return Looked::Taken;
             }
             if !queue.is_taken && queue.jobs.is_empty() {
                 queue.is_taken = true;
-                return Some(Turn(self));
+                return Looked::Free(Turn(self));
             }
             drop(queue);
             if since.elapsed() >= at_most {
-                return None;
+                return Looked::Taken;
             }
             std::hint::spin_loop();
         }
+    }
+
+    /// Waits for the turn as [`Turns::take`] does, to write the puts
+    /// held ahead of the disk, and says so to whoever looks for the turn
+    /// meanwhile, from the moment it is taken.
+    pub(super) fn take_to_write_held_puts(&self) -> Turn<'_> {
+        let mut queue = self.wait_until_free();
+        queue.is_taken = true;
+        queue.is_long = true;
+        queue.is_for_held_puts = true;
+        Turn(self)
     }
 
     /// Waits for the turn to write.
@@ -259,5 +287,40 @@ impl Turns {
             group.extend(queue.jobs.pop_front());
         }
         group
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const A_MOMENT: Duration = Duration::from_micros(50);
+
+    #[test]
+    fn a_turn_taken_to_write_held_puts_says_so_until_it_ends() {
+        let turns = Turns::default();
+
+        let writing = turns.take_to_write_held_puts();
+
+        assert!(matches!(
+            turns.take_if_idle(A_MOMENT),
+            Looked::HeldPutsAreWritten
+        ));
+        drop(writing);
+        assert!(matches!(turns.take_if_idle(A_MOMENT), Looked::Free(_)));
+    }
+
+    #[test]
+    fn any_other_long_turn_is_only_taken() {
+        let turns = Turns::default();
+
+        let writing = turns.take();
+
+        assert!(matches!(turns.take_if_idle(A_MOMENT), Looked::Taken));
+        drop(writing);
+        // The next turn to write held puts starts unmarked by the last.
+        let holding = turns.take_if_idle(A_MOMENT);
+        assert!(matches!(holding, Looked::Free(_)));
+        assert!(matches!(turns.take_if_idle(A_MOMENT), Looked::Taken));
     }
 }
