@@ -188,7 +188,7 @@ impl Trial {
     fn line(&self) -> String {
         let get = |n: &AtomicU64| n.load(Ordering::Relaxed);
         format!(
-            "turn_long={} turn_busy={} no_room={} aside_full={} writes_out={} held_aside={} \
+            "queued_taken={} looked_for_aside_in_vain={} no_room={} aside_full={} writes_out={} held_aside={} \
              syncs={} syncs_with_aside={} sync_us={} sync_max_us={} group_writes={} \
              group_puts_only={} group_us={} group_max_us={}",
             get(&self.queued_turn_long),
@@ -295,7 +295,12 @@ impl<S: Storage, C: Clock> Core<S, C> {
         };
         let _turn = match self.turns.take_if_idle(self.look_for_the_turn) {
             Looked::Free(turn) => turn,
-            Looked::Taken => return Err(puts),
+            Looked::Taken => {
+                // Trial only: long means a turn that may wait for the
+                // disk, busy another thread holding puts.
+                self.trial.queued_turn_long.fetch_add(1, Ordering::Relaxed);
+                return Err(puts);
+            }
             Looked::HeldPutsAreWritten if has_writes_out => return Err(puts),
             // Queued, the puts would wait behind that write for as long
             // as the disk takes; it is about to hold puts beside the
@@ -373,6 +378,9 @@ impl<S: Storage, C: Clock> Core<S, C> {
         let since = Instant::now();
         while !self.is_aside_open.load(Ordering::Acquire) {
             if since.elapsed() >= self.look_for_the_turn {
+                // Trial only: looked for the place beside the store and
+                // did not find it in time.
+                self.trial.queued_turn_busy.fetch_add(1, Ordering::Relaxed);
                 return Err(puts);
             }
             std::hint::spin_loop();
