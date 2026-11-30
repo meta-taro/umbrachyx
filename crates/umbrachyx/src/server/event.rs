@@ -221,6 +221,20 @@ pub(super) fn spawn(server: Server, number: usize) -> io::Result<Handle> {
     let poll = Poll::new()?;
     let waker = Arc::new(Waker::new(poll.registry(), WAKE)?);
     let (incoming, received) = mpsc::channel();
+    if number == 0 && std::env::var_os("UMBRACHYX_TRIAL_STATS").is_some() {
+        // Trial only, not for merging.
+        let writer = server.writer.clone();
+        thread::spawn(move || {
+            loop {
+                thread::sleep(Duration::from_millis(200));
+                eprintln!(
+                    "stats held={} {}",
+                    writer.puts_held_early(),
+                    writer.trial_line()
+                );
+            }
+        });
+    }
     let mut serving = Loop {
         server,
         poll,

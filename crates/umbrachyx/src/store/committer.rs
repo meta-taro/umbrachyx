@@ -73,6 +73,8 @@ trait Engine: Send + Sync {
     fn hold_early(&self, puts: Vec<Edit>, has_writes_out: bool) -> Result<HeldEarly, Vec<Edit>>;
     /// See [`Writer::puts_held_early`].
     fn puts_held_early(&self) -> u64;
+    /// Trial only.
+    fn trial_line(&self) -> String;
     /// Whether the store was there to ask. The caller holds the turn.
     fn inspect(&self, question: Question<'_>) -> bool;
     /// As `inspect`, without writing the queue first and without the
@@ -157,6 +159,58 @@ struct Core<S: Storage, C: Clock> {
     aside: Mutex<Option<Aside>>,
     /// Whether `aside` holds one, so that asking costs no lock.
     is_aside_open: AtomicBool,
+    /// Trial only: where puts went and how long the disk took.
+    trial: Trial,
+}
+
+/// Trial only, not for merging: counts of what happened to puts that
+/// could have been answered early, and of the writes that held the
+/// store.
+#[derive(Default)]
+struct Trial {
+    queued_turn_long: AtomicU64,
+    queued_turn_busy: AtomicU64,
+    queued_no_room: AtomicU64,
+    queued_aside_full: AtomicU64,
+    with_writes_out: AtomicU64,
+    held_aside: AtomicU64,
+    syncs: AtomicU64,
+    syncs_with_aside: AtomicU64,
+    sync_micros: AtomicU64,
+    sync_max_micros: AtomicU64,
+    group_writes: AtomicU64,
+    group_writes_of_puts_only: AtomicU64,
+    group_micros: AtomicU64,
+    group_max_micros: AtomicU64,
+}
+
+impl Trial {
+    fn line(&self) -> String {
+        let get = |n: &AtomicU64| n.load(Ordering::Relaxed);
+        format!(
+            "turn_long={} turn_busy={} no_room={} aside_full={} writes_out={} held_aside={} \
+             syncs={} syncs_with_aside={} sync_us={} sync_max_us={} group_writes={} \
+             group_puts_only={} group_us={} group_max_us={}",
+            get(&self.queued_turn_long),
+            get(&self.queued_turn_busy),
+            get(&self.queued_no_room),
+            get(&self.queued_aside_full),
+            get(&self.with_writes_out),
+            get(&self.held_aside),
+            get(&self.syncs),
+            get(&self.syncs_with_aside),
+            get(&self.sync_micros),
+            get(&self.sync_max_micros),
+            get(&self.group_writes),
+            get(&self.group_writes_of_puts_only),
+            get(&self.group_micros),
+            get(&self.group_max_micros),
+        )
+    }
+}
+
+fn micros_since(since: std::time::Instant) -> u64 {
+    u64::try_from(since.elapsed().as_micros()).unwrap_or(u64::MAX)
 }
 
 impl<S: Storage, C: Clock> Core<S, C> {
@@ -175,9 +229,22 @@ impl<S: Storage, C: Clock> Core<S, C> {
             return;
         };
         let before = held.log_records();
+        let is_puts_only = group.iter().all(|job| !job.waits_for_the_disk);
+        let group_since = std::time::Instant::now();
         let answers = write_group(held, group, &self.published);
         self.note_unsynced(held);
         let after = held.log_records();
+        if after != before {
+            let took = micros_since(group_since);
+            self.trial.group_writes.fetch_add(1, Ordering::Relaxed);
+            self.trial
+                .group_writes_of_puts_only
+                .fetch_add(u64::from(is_puts_only), Ordering::Relaxed);
+            self.trial.group_micros.fetch_add(took, Ordering::Relaxed);
+            self.trial
+                .group_max_micros
+                .fetch_max(took, Ordering::Relaxed);
+        }
         // Not held while waiting: answering a replica reads the store.
         drop(store);
         let is_held = after == before || self.wait_for_a_replica(after);
@@ -218,6 +285,7 @@ impl<S: Storage, C: Clock> Core<S, C> {
         // Puts of a connection whose earlier writes are still queued
         // must not be applied ahead of them.
         let puts = if has_writes_out {
+            self.trial.with_writes_out.fetch_add(1, Ordering::Relaxed);
             puts
         } else {
             match self.hold_aside(puts) {
@@ -225,7 +293,13 @@ impl<S: Storage, C: Clock> Core<S, C> {
                 Err(puts) => puts,
             }
         };
+        let looked_since = std::time::Instant::now();
         let Some(_turn) = self.turns.take_if_idle(self.look_for_the_turn) else {
+            if looked_since.elapsed() >= self.look_for_the_turn {
+                self.trial.queued_turn_busy.fetch_add(1, Ordering::Relaxed);
+            } else {
+                self.trial.queued_turn_long.fetch_add(1, Ordering::Relaxed);
+            }
             return Err(puts);
         };
         let mut store = lock(&self.store);
@@ -245,7 +319,10 @@ impl<S: Storage, C: Clock> Core<S, C> {
                     must_tell: !had_unsynced || (is_filling && !was_filling),
                 }
             }
-            Ok(Some(puts)) => return Err(puts),
+            Ok(Some(puts)) => {
+                self.trial.queued_no_room.fetch_add(1, Ordering::Relaxed);
+                return Err(puts);
+            }
             Err(error) => HeldEarly::Refused(error),
         };
         if matches!(held, HeldEarly::Held { .. }) {
@@ -274,8 +351,12 @@ impl<S: Storage, C: Clock> Core<S, C> {
             return Err(puts);
         };
         match open.hold(puts) {
-            Some(puts) => Err(puts),
+            Some(puts) => {
+                self.trial.queued_aside_full.fetch_add(1, Ordering::Relaxed);
+                Err(puts)
+            }
             None => {
+                self.trial.held_aside.fetch_add(count, Ordering::Relaxed);
                 self.held_early.fetch_add(count, Ordering::Relaxed);
                 // Whoever syncs looks again when its sync ends.
                 Ok(HeldEarly::Held { must_tell: false })
@@ -333,8 +414,19 @@ impl<S: Storage, C: Clock> Core<S, C> {
             let mut aside = lock(&self.aside);
             *aside = store.aside();
             self.is_aside_open.store(aside.is_some(), Ordering::Release);
+            self.trial.syncs_with_aside.fetch_add(1, Ordering::Relaxed);
         }
+        let sync_since = std::time::Instant::now();
+        let had_puts = store.has_unsynced_puts();
         let synced = store.sync_puts();
+        if had_puts {
+            let took = micros_since(sync_since);
+            self.trial.syncs.fetch_add(1, Ordering::Relaxed);
+            self.trial.sync_micros.fetch_add(took, Ordering::Relaxed);
+            self.trial
+                .sync_max_micros
+                .fetch_max(took, Ordering::Relaxed);
+        }
         // Closed before the store is let go: a put that finds it shut
         // waits for the store, and so comes after the ones taken in.
         self.is_aside_open.store(false, Ordering::Release);
@@ -379,6 +471,10 @@ where
 
     fn puts_held_early(&self) -> u64 {
         self.held_early.load(Ordering::Relaxed)
+    }
+
+    fn trial_line(&self) -> String {
+        self.trial.line()
     }
 
     fn inspect(&self, question: Question<'_>) -> bool {
@@ -572,6 +668,7 @@ where
                 held_early: AtomicU64::new(0),
                 aside: Mutex::new(None),
                 is_aside_open: AtomicBool::new(false),
+                trial: Trial::default(),
             }),
         }
     }
@@ -706,6 +803,11 @@ impl Writer {
     /// started.
     pub fn puts_held_early(&self) -> u64 {
         self.engine.puts_held_early()
+    }
+
+    /// Trial only, not for merging.
+    pub fn trial_line(&self) -> String {
+        self.engine.trial_line()
     }
 
     /// Whether puts to plain-async tables were answered that are not on
