@@ -287,6 +287,8 @@ fn kill_rounds(name: &str, rounds: u32, promise: Promise) {
     let mut random = SEED;
     let mut acknowledged = Vec::new();
     let mut lost = 0;
+    // What each round saw, said if the rounds prove nothing.
+    let mut seen = Vec::new();
 
     for round in 0..rounds {
         let span = MAX_KILL_DELAY_MILLIS - MIN_KILL_DELAY_MILLIS;
@@ -321,6 +323,8 @@ fn kill_rounds(name: &str, rounds: u32, promise: Promise) {
         let store = Store::open_sealed(storage, keys, SystemClock).unwrap_or_else(|e| {
             panic!("round {round} (seed {SEED:#x}): the store fails to open: {e}")
         });
+        let lost_before = lost;
+        let kept_before = acknowledged.len();
         for writes in by_client {
             // What is kept of a client's writes, in the order they were
             // acknowledged: all of them, or all up to some moment.
@@ -341,6 +345,11 @@ fn kill_rounds(name: &str, rounds: u32, promise: Promise) {
             lost += writes.len() - kept;
             acknowledged.extend(writes.into_iter().take(kept));
         }
+        seen.push(format!(
+            "round {round}: killed {delay} ms after the first answer, {} answered writes kept, {} lost",
+            acknowledged.len() - kept_before,
+            lost - lost_before
+        ));
         // Those of this round, and every one an earlier round kept.
         for (key, value) in &acknowledged {
             assert_eq!(
@@ -352,7 +361,8 @@ fn kill_rounds(name: &str, rounds: u32, promise: Promise) {
     }
     assert!(
         !acknowledged.is_empty(),
-        "no write was ever kept; the test proved nothing"
+        "no write was ever kept; the test proved nothing ({})",
+        seen.join("; ")
     );
     println!(
         "{rounds} rounds, {} acknowledged SETs kept, {lost} lost with the writes after them",
