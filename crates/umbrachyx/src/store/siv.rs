@@ -5,8 +5,8 @@
 //! call, starts S2V from a block it works out again each time, and
 //! through `cmac` encrypts a block of zeros again for each of the two
 //! tags S2V takes. For a value of a few tens of bytes that setup is most
-//! of the cost: on a laptop, sealing 32 bytes took 179 to 190 ns and
-//! opening them 184 to 190, and here 44 and 56 (the ignored test
+//! of the cost: on a laptop, sealing 32 bytes took 182 to 190 ns and
+//! opening them 184 to 197, and here 44 to 45 and 57 to 58 (the ignored test
 //! `what_sealing_costs` below prints both;
 //! `bench/results/2026-11-30-cmac-subkeys-once/`).
 //!

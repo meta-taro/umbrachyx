@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Sealing and opening a short value take about a fifth less.** Two of
+  the eight block encryptions a 32-byte value cost depended only on
+  its key and were made for every value; they are made once a key now.
+  Sealing 32 bytes went from 95–97 ns to 76–79 on a CI runner and
+  opening from 109–111 to 93–94. At 4,096 bytes a laptop is about 5%
+  slower and the runner the same to 3% slower. Sealed bytes are
+  unchanged (`bench/results/2026-11-30-cmac-subkeys-once/`).
 - **Up to 48 MiB of writes to plain-async tables may be answered and
   not yet on disk, where it was 4 MiB.** A failure can lose that much
   of them at most, and still never more than `--sync-every` of them in

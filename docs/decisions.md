@@ -13,7 +13,7 @@ without an entry here is not adopted.
 | `biscuit-auth` | Capability tokens: what a caller may read or write, carried by the caller | Tokens can be narrowed offline by whoever holds them and never widened, and are verified with a public key, so nothing secret sits on the side that checks them. Writing an authorization scheme ourselves would need its own security review. Apache-2.0, maintained under the Eclipse Foundation. Default features are off; `datalog-macro` stays on because 6.0.0 does not build without it. Through `p256` it pulls in `crypto-bigint` 0.5.5, which has a timing advisory (RUSTSEC-2026-0387); Umbrachyx signs only with Ed25519 and P-256 is only ever verified, on public data, so the advisory is ignored in `.cargo/audit.toml` until `biscuit-auth` moves to a fixed version |
 | `serde_json` | Reading and writing the JSON-RPC messages of the MCP session | The de facto JSON crate for Rust, MIT OR Apache-2.0, maintained by the serde authors. It was already built as a dependency of `biscuit-auth`, so it adds no crate. Used through `Value` only, without derive macros. The MCP protocol itself is written here rather than taken from the official Rust SDK, which runs on an async runtime the server does not use; the part served is four methods |
 | `getrandom` | The random bytes of each subject's encryption key | The operating system's random source, nothing else: the smallest way to get key material. MIT OR Apache-2.0, maintained by the rust-random project, and already built as a dependency of `biscuit-auth` at the same version, so it adds no crate |
-| `aes`, `cmac`, `ctr`, `dbl`, and their traits `cipher` and `digest` | Encrypting each value under its subject's key, so that destroying the key erases the subject | The parts of deterministic authenticated encryption (AES-SIV, RFC 5297) from RustCrypto, MIT OR Apache-2.0, maintained together. Deterministic is what the store needs: equal values must stay equal once encrypted for the tree, diffs and merges to work unchanged, and AES-SIV is built to be used that way rather than with a nonce we would have to invent. The store puts them together itself (`store/siv.rs`) rather than through RustCrypto's `aes-siv`, which does the same with the same parts and repeats for every value the work that depends only on the key; see "Sealing sets a key up once" under "The store". They were already built as `aes-siv`'s own dependencies, so nothing new is compiled |
+| `aes`, `ctr`, `dbl`, and their trait `cipher` | Encrypting each value under its subject's key, so that destroying the key erases the subject | The parts of deterministic authenticated encryption (AES-SIV, RFC 5297) from RustCrypto, MIT OR Apache-2.0, maintained together. Deterministic is what the store needs: equal values must stay equal once encrypted for the tree, diffs and merges to work unchanged, and AES-SIV is built to be used that way rather than with a nonce we would have to invent. The store puts them together itself (`store/siv.rs`) rather than through RustCrypto's `aes-siv`, which does the same with the same parts and repeats for every value the work that depends only on the key; see "Sealing sets a key up once" under "The store". They were already built as `aes-siv`'s own dependencies, so nothing new is compiled |
 | `subtle` | Comparing a sealed value's tag with the one worked out, in the same time wherever they differ | The comparison RustCrypto's own crates use, BSD-3-Clause, no dependencies, already built as a dependency of theirs |
 | `aes-siv` (dev) | What `store/siv.rs` is checked against in its tests, byte for byte | RustCrypto's AES-SIV, Apache-2.0 OR MIT, tested by its authors against Project Wycheproof's vectors. Not in the binary |
 | `mio` | Asking the operating system which of many sockets are ready, so a few threads serve every connection | epoll, kqueue and Windows' completion ports behind one small interface, and nothing else: no runtime, no executor. Written against each by hand it would be three implementations to keep correct. MIT, maintained by the Tokio project and the layer Tokio itself stands on; features `os-poll` and `net` only |
@@ -1009,6 +1009,25 @@ erases the subject while the history keeps its shape (see
   format changes; a log sealed by either opens with the other. **Look
   again** if `aes-siv` comes to keep its setup between calls: then the
   crate is the better place for this.
+- **The tag's own setup is done once a key as well** (measured, taken).
+  S2V takes two CMAC tags for a value, and the `cmac` crate encrypts a
+  block of zeros inside each of them, for the two blocks its last step
+  adds: two of the eight block encryptions a 32-byte value costs.
+  `store/siv.rs` now writes CMAC (RFC 4493) out over the block cipher
+  and keeps those two blocks with the key. For a value of 32 bytes
+  sealing went from 56–57 ns to 44–45 on one laptop and from 95–97 to
+  76–79 on a CI runner, and opening from 69–72 to 57–58 and from
+  109–111 to 93–94. **What it costs:** at 4,096 bytes the laptop seals
+  and opens about 5% slower than through `cmac` (2,350–2,633 ns to
+  2,478–2,540 sealing), for a reason not found; the runner showed no
+  difference sealing and up to 3% opening. Values that long are not
+  what the store is mostly asked to hold, so the short ones decided. A
+  server's rows moved by less than they vary between rounds on that
+  runner
+  ([`bench/results/2026-11-30-cmac-subkeys-once/`](../bench/results/2026-11-30-cmac-subkeys-once/)).
+  The same tests hold it to `aes-siv`, which still uses `cmac`: every
+  header length around a block against every value length. The `cmac`
+  and `digest` crates are no longer built into the binary.
 - **A sealed value names its key by fingerprint**, so opening the store
   checks that every key the log needs is in the key file before anything
   is written, and refuses the log otherwise. A log written without
