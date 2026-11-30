@@ -46,10 +46,13 @@ Use it when the questions are "who changed this, why, who approved it",
 "undo exactly that change", or "let an agent propose changes that a person
 signs off", and the data fits in memory on one machine.
 
-Do not use it when you need: more than one node, data larger than memory,
-access over an untrusted network (reads need no token; no TLS), SQL, range
-reads or secondary indexes, a backup tool, or many clients writing at once
-as fast as Valkey. Memory per overwrite is about 655 bytes against Valkey's
+Do not use it when you need: more than one node that takes writes, data
+larger than memory, access over an untrusted network (reads need no token;
+no TLS for clients), SQL, range reads or secondary indexes, or many clients
+writing at once as fast as Valkey. Version 0.2.0, the released one, has no
+backup tool and no replicas; the development branch has `umbrachyx backup`
+and `restore` and read-only replicas, not yet in a release (build from
+source). Memory per overwrite is about 655 bytes against Valkey's
 16, because every change is kept (about 48 in a table declared `plain`,
 which keeps no history).
 
@@ -82,9 +85,30 @@ second and is set against Valkey's default, `appendfsync everysec`:
 | Writes, 64 clients | 90,050 | 94,473 | 106,838 | 156,495 |
 | Writes, 50 clients sending 64 at a time | 540,687 | 626,959 | 572,082 | 638,570 |
 
-Writes alone, a plain-async table is behind Valkey on every row and a plain
-table from 64 clients up; with reads in the load both are ahead. Starting again
-after five million writes takes 3.3 s with a plain table, 57.5 s with history.
+Writes alone, in version 0.2.0, a plain-async table is behind Valkey on every
+row and a plain table from 64 clients up; with reads in the load both are
+ahead. Starting again after five million writes takes 3.3 s with a plain table,
+57.5 s with history.
+
+Since 0.2.0, on the development branch (not released; one machine of the same
+kind, 2026-11-26, the median of three runs), plain-async against Valkey
+`appendfsync everysec`:
+
+| A second | Plain-async | Valkey everysec |
+|---|---|---|
+| Writes, one client | 58,309 | 33,956 |
+| Writes, 50 clients sending 64 at a time | 957,396 | 703,977 |
+| 95% reads, 5% writes, 50 clients | 185,207 | 108,151 |
+| Writes, 64 clients, the client on a machine of its own | 257,931 | 156,801 |
+| Writes, 64 clients, the client on the server's machine | 148,368 | 162,999 |
+
+With the client on the server's four virtual CPUs, the rows from 8, 64 and 256
+clients sending one write at a time are level or behind, and behind on all
+three when measured straight after the server starts; with the client on
+another machine every row is ahead. Tables that keep their history did not
+move. With replicas on separate machines, reads are level with Valkey's or
+ahead and writes from many clients are well behind (from 256 clients, 38,849
+to 53,385 a second against 129,129 to 136,937).
 
 Robustness: the server killed mid-write 1,100 times with 2,388,554 writes
 acknowledged, none lost; four simulations of 10,000 seeds each over torn

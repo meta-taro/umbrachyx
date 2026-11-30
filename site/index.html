@@ -381,10 +381,63 @@
           </table>
         </div>
         <p class="small">
-          The same machine and day. With reads in the load, both kinds are ahead of Valkey.
-          Writes alone, a plain-async table is behind on every row, and a plain table from 64
-          clients up. Starting again after five million writes takes 3.3 seconds with a plain
-          table and 57.5 with the history kept.
+          The same machine and day, version 0.2.0. With reads in the load, both kinds are
+          ahead of Valkey. Writes alone, a plain-async table is behind on every row, and a
+          plain table from 64 clients up. Starting again after five million writes takes 3.3
+          seconds with a plain table and 57.5 with the history kept.
+        </p>
+        <p>
+          <b>Since 0.2.0, on the development branch</b> (not in a released version; one
+          machine of the same kind, 2026-11-26, the median of three runs), a write to a
+          <code>plain-async</code> table is held by the thread that reads it:
+        </p>
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Writes a second</th>
+                <th class="n">Plain-async</th>
+                <th class="n">Valkey <code>everysec</code></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>One client</td>
+                <td class="n"><b>58,309</b></td>
+                <td class="n">33,956</td>
+              </tr>
+              <tr>
+                <td>50 clients sending 64 at a time</td>
+                <td class="n"><b>957,396</b></td>
+                <td class="n">703,977</td>
+              </tr>
+              <tr>
+                <td>95% reads, 5% writes, 50 clients</td>
+                <td class="n"><b>185,207</b></td>
+                <td class="n">108,151</td>
+              </tr>
+              <tr>
+                <td>64 clients, the client on a machine of its own</td>
+                <td class="n"><b>257,931</b></td>
+                <td class="n">156,801</td>
+              </tr>
+              <tr class="behind">
+                <td>64 clients, the client on the server's machine</td>
+                <td class="n">148,368</td>
+                <td class="n"><b>162,999</b></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="small">
+          With the client on the server's four virtual CPUs, the rows from 8, 64 and 256
+          clients sending one write at a time are level or behind, and behind on all three
+          when measured straight after the server starts. With the client on another machine
+          every row is ahead. The tables that keep their history did not move. All of it,
+          with the rows that are not settled, is in the
+          <a href="https://github.com/meta-taro/umbrachyx#since-020-on-the-development-branch"
+            >README</a
+          >.
         </p>
 
         <h3>Robustness</h3>
@@ -549,15 +602,20 @@
         <h3>What comes next, in this order</h3>
         <ol>
           <li>
-            <b>Faster writes to tables that keep no history</b>, where it is still behind
-            Valkey when many clients only write.
+            <b>Faster writes to tables that keep no history.</b> On the development branch a
+            <code>plain-async</code> table is now ahead of Valkey from one client and when
+            writes are sent many at a time; from 8 to 256 clients on the server's own machine
+            it is level or behind.
           </li>
           <li><b>A cheaper check of an agent's token</b> on every write.</li>
           <li>
             <b>A log that does not grow for ever:</b> dropping what was overwritten, keeping
             history for a set time, keys that expire.
           </li>
-          <li><b>Read-only followers</b> on other machines, and a backup tool.</li>
+          <li>
+            <b>Read-only followers</b> on other machines, and a backup tool: both built on the
+            development branch, not in a released version yet.
+          </li>
           <li>
             <b>Writes that carry what the agent assumed</b> ("set it to 8 if it is still 3"),
             and a write that counts once when sent twice.
@@ -640,9 +698,9 @@ $ valkey-cli -p 6380 umbra.history app player/42/gems
             stays.
           </li>
           <li>
-            <b>Is it ready for production?</b> It is one node with no replication and no
-            backup tool. Try it and measure it; do not make it the only copy of data you
-            need.
+            <b>Is it ready for production?</b> Version 0.2.0 is one node with no replication
+            and no backup tool; both exist on the development branch and are not released.
+            Try it and measure it; do not make it the only copy of data you need.
           </li>
           <li>
             <b>What does a later version do with my data?</b> It opens the log this version
@@ -655,8 +713,9 @@ $ valkey-cli -p 6380 umbra.history app player/42/gems
         <h2>WHAT IT CANNOT DO YET</h2>
         <ul>
           <li>
-            <b>It runs on one machine.</b> Replication (read-only followers) is being built;
-            machines cannot be connected yet.
+            <b>Version 0.2.0 runs on one machine.</b> Read-only followers exist on the
+            development branch (build from source to try them); every write still goes to
+            one machine.
           </li>
           <li>
             <b>Everything is held in memory.</b> History grows with every write, and nothing
@@ -668,8 +727,9 @@ $ valkey-cli -p 6380 umbra.history app player/42/gems
             no TLS. Use it on one machine, or inside a network you trust.
           </li>
           <li>
-            <b>There is no backup tool.</b> For now, stop the server and copy the log and the
-            key file together.
+            <b>Version 0.2.0 has no backup tool.</b> The development branch has
+            <code>umbrachyx backup</code> and <code>restore</code>; until a release has them,
+            stop the server and copy the log and the key file together.
           </li>
           <li>
             <b>Keys and values only.</b> No range reads, secondary indexes, aggregates or SQL.
