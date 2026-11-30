@@ -159,6 +159,11 @@ jobs:
       - name: Check and restore a backup
         run: bench/restore.sh 20000 | tee bench-restore.txt
 
+      # A plain-async table and Valkey's everysec in turn, one round: the
+      # script is written for the release machines and rehearsed here.
+      - name: Plain-async beside everysec
+        run: bench/everysec.sh 1 | tee bench-everysec.csv
+
       # What a server's own backup costs the clients that write
       # meanwhile, in a small run: the script is written for the release
       # machines and rehearsed here. The numbers are not published.
@@ -214,7 +219,7 @@ jobs:
         run: |
           {
             echo "### Benchmarks (shared runner, compare runs of this job only)"
-            for file in bench-umbrachyx.csv bench-valkey.csv bench-connections.csv bench-memory.csv bench-restore.txt bench-backup.csv bench-replicated-rehearsal.txt bench-commit-cost.txt bench-commit-cost-small-pages.txt; do
+            for file in bench-umbrachyx.csv bench-valkey.csv bench-connections.csv bench-memory.csv bench-restore.txt bench-everysec.csv bench-backup.csv bench-replicated-rehearsal.txt bench-commit-cost.txt bench-commit-cost-small-pages.txt; do
               echo
               echo "\`$file\`"
               echo

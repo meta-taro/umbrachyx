@@ -6,7 +6,8 @@
 # bench/connections.sh, bench/memory.sh, bench/mixed.sh and the diff and load comparison
 # with Dolt (the compare example and bench/dolt.sh, over
 # a million records) several times, then the robustness tests, the
-# restart (bench/restart.sh), the writes beside a backup
+# restart (bench/restart.sh), a plain-async table beside Valkey's
+# everysec in turn (bench/everysec.sh), the writes beside a backup
 # (bench/backup.sh) and the server next to noisy neighbours
 # (bench/colocated.sh), and writes
 # everything with a description of the machine to
@@ -125,6 +126,10 @@ done
 
 # Once: how long a restart takes after five million writes.
 bench/restart.sh >"$out/restart.csv" 2>"$out/restart.stderr.txt" || true
+
+# A plain-async table and Valkey with appendfsync everysec in turn, each
+# on a fresh server: the rows of the runs above again, seconds apart.
+bench/everysec.sh >"$out/everysec.csv" 2>"$out/everysec.stderr.txt" || true
 
 # What a server's own backup costs the clients that write meanwhile,
 # three rounds each with the backup beside the logs and then on the disk the
