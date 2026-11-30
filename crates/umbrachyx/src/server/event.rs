@@ -225,13 +225,19 @@ pub(super) fn spawn(server: Server, number: usize) -> io::Result<Handle> {
         // Trial only, not for merging.
         let writer = server.writer.clone();
         thread::spawn(move || {
+            // A line whenever the counts change, looked at every
+            // millisecond, with the time it was written.
+            let mut last = String::new();
             loop {
-                thread::sleep(Duration::from_millis(200));
-                eprintln!(
-                    "stats held={} {}",
-                    writer.puts_held_early(),
-                    writer.trial_line()
-                );
+                thread::sleep(Duration::from_millis(1));
+                let line = format!("held={} {}", writer.puts_held_early(), writer.trial_line());
+                if line != last {
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |since| since.as_micros());
+                    eprintln!("stats t={now} {line}");
+                    last = line;
+                }
             }
         });
     }

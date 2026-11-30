@@ -178,6 +178,7 @@ struct Trial {
     syncs_with_aside: AtomicU64,
     sync_micros: AtomicU64,
     sync_max_micros: AtomicU64,
+    last_sync_micros: AtomicU64,
     group_writes: AtomicU64,
     group_writes_of_puts_only: AtomicU64,
     group_micros: AtomicU64,
@@ -189,7 +190,7 @@ impl Trial {
         let get = |n: &AtomicU64| n.load(Ordering::Relaxed);
         format!(
             "queued_taken={} looked_for_aside_in_vain={} no_room={} aside_full={} writes_out={} held_aside={} \
-             syncs={} syncs_with_aside={} sync_us={} sync_max_us={} group_writes={} \
+             syncs={} syncs_with_aside={} sync_us={} sync_max_us={} last_sync_us={} group_writes={} \
              group_puts_only={} group_us={} group_max_us={}",
             get(&self.queued_turn_long),
             get(&self.queued_turn_busy),
@@ -201,6 +202,7 @@ impl Trial {
             get(&self.syncs_with_aside),
             get(&self.sync_micros),
             get(&self.sync_max_micros),
+            get(&self.last_sync_micros),
             get(&self.group_writes),
             get(&self.group_writes_of_puts_only),
             get(&self.group_micros),
@@ -447,6 +449,7 @@ impl<S: Storage, C: Clock> Core<S, C> {
             let took = micros_since(sync_since);
             self.trial.syncs.fetch_add(1, Ordering::Relaxed);
             self.trial.sync_micros.fetch_add(took, Ordering::Relaxed);
+            self.trial.last_sync_micros.store(took, Ordering::Relaxed);
             self.trial
                 .sync_max_micros
                 .fetch_max(took, Ordering::Relaxed);
@@ -498,7 +501,11 @@ where
     }
 
     fn trial_line(&self) -> String {
-        self.trial.line()
+        format!(
+            "{} syncing={}",
+            self.trial.line(),
+            u8::from(self.is_aside_open.load(Ordering::Acquire))
+        )
     }
 
     fn inspect(&self, question: Question<'_>) -> bool {
