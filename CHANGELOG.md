@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **A `SET` to a plain-async table that arrives as a sync begins no
+  longer queues behind it.** Two or three puts for each sync found the
+  turn just taken, joined the queue and waited for as long as the disk
+  took. On a CI runner whose syncs took 19 to 39 ms, the slowest write
+  from 64 and 256 clients was 1.0 to 5.1 ms in eight rounds of eight
+  (`bench/results/2026-11-30-ci-runner-puts-queued-behind-a-sync/`).
 - **A `SET` to a plain-async table no longer waits for the sync of
   the ones before it.** Once every `--sync-every`, and whenever 4 MiB
   was held ahead of the disk, no write was answered for as long as the
