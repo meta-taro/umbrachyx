@@ -31,7 +31,7 @@
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::backup::Origin;
 use super::follow::{Feed, Follower};
@@ -46,7 +46,7 @@ use crate::log::{Edit, LogError, Storage};
 mod copies;
 mod turns;
 
-use turns::{Job, Slot, Turns, lock};
+use turns::{Job, Looked, Slot, Turns, lock};
 
 type Answer = Result<CommitId, StoreError>;
 
@@ -225,8 +225,14 @@ impl<S: Storage, C: Clock> Core<S, C> {
                 Err(puts) => puts,
             }
         };
-        let Some(_turn) = self.turns.take_if_idle(self.look_for_the_turn) else {
-            return Err(puts);
+        let _turn = match self.turns.take_if_idle(self.look_for_the_turn) {
+            Looked::Free(turn) => turn,
+            Looked::Taken => return Err(puts),
+            Looked::HeldPutsAreWritten if has_writes_out => return Err(puts),
+            // Queued, the puts would wait behind that write for as long
+            // as the disk takes; it is about to hold puts beside the
+            // store, where they are answered.
+            Looked::HeldPutsAreWritten => return self.hold_aside_once_open(puts),
         };
         let mut store = lock(&self.store);
         let Some(store) = store.as_mut() else {
@@ -281,6 +287,22 @@ impl<S: Storage, C: Clock> Core<S, C> {
                 Ok(HeldEarly::Held { must_tell: false })
             }
         }
+    }
+
+    /// As [`Core::hold_aside`], for puts that found the turn taken to
+    /// write the held puts before that write had made the place beside
+    /// the store: they look for it for as long as they would for the
+    /// turn. It is a few instructions away unless something queued is
+    /// written first, and then the puts are queued behind it.
+    fn hold_aside_once_open(&self, puts: Vec<Edit>) -> Result<HeldEarly, Vec<Edit>> {
+        let since = Instant::now();
+        while !self.is_aside_open.load(Ordering::Acquire) {
+            if since.elapsed() >= self.look_for_the_turn {
+                return Err(puts);
+            }
+            std::hint::spin_loop();
+        }
+        self.hold_aside(puts)
     }
 
     fn publish(&self, store: &Store<S, C>) {
@@ -739,7 +761,7 @@ impl Writer {
     /// is ahead of the disk for good: the log takes no more writes, and
     /// what was answered and not written is lost when the process ends.
     pub fn sync_puts(&self) -> Result<(), StoreError> {
-        let _turn = self.engine.turns().take();
+        let _turn = self.engine.turns().take_to_write_held_puts();
         self.engine.sync_puts()
     }
 
