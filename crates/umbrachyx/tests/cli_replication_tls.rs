@@ -4,7 +4,7 @@
 //! temporary directory, and removed with it. The data is synthetic.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
 use std::thread;
@@ -86,27 +86,12 @@ impl Drop for Server {
     }
 }
 
-/// One test of this file at a time: each picks free ports and then
-/// starts servers on them, and two doing that at once can pick the same.
-static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-fn alone() -> std::sync::MutexGuard<'static, ()> {
-    ONE_AT_A_TIME
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-fn free_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("binds");
-    listener.local_addr().expect("has an address").port()
-}
-
-/// Starts `serve` on `db` and a free port, and returns it with what it
-/// said before it served.
+/// Starts `serve` on `db` and a port the system chooses, and returns it
+/// with what it said before it served and that port. No port is named
+/// before the server holds it: named first, it can be given to another
+/// socket in between.
 fn serve(dir: &TempDir, db: &str, options: &[&str]) -> (Server, String, u16) {
-    let port = free_port();
-    let port_text = port.to_string();
-    let mut args = vec!["serve", BRANCH, "--port", &port_text];
+    let mut args = vec!["serve", BRANCH, "--port", "0"];
     args.extend_from_slice(options);
     let mut child = dir
         .umbrachyx(db, &args)
@@ -125,12 +110,30 @@ fn serve(dir: &TempDir, db: &str, options: &[&str]) -> (Server, String, u16) {
             break;
         }
     }
+    let port = port_at_the_end(&said);
     // Whatever it says later is read and dropped, so it never blocks.
     thread::spawn(move || {
         let mut rest = Vec::new();
         let _ = stderr.read_to_end(&mut rest);
     });
     (server, said, port)
+}
+
+/// The port the last line of `said` ends with.
+fn port_at_the_end(said: &str) -> u16 {
+    said.trim_end()
+        .rsplit(':')
+        .next()
+        .and_then(|port| port.parse().ok())
+        .unwrap_or_else(|| panic!("no port at the end of: {said}"))
+}
+
+/// Where the server that said `said` hands its log to replicas.
+fn feed_address(said: &str) -> String {
+    said.lines()
+        .find_map(|line| line.strip_prefix("handing the log to replicas that ask on "))
+        .unwrap_or_else(|| panic!("no address for replicas in: {said}"))
+        .to_owned()
 }
 
 fn connect(port: u16) -> TcpStream {
@@ -180,15 +183,13 @@ fn wait_for(client: &mut TcpStream, command: &[&str], wanted: &str) -> String {
 
 #[test]
 fn two_servers_given_certificates_send_a_new_players_key_to_the_replica() {
-    let _alone = alone();
     let dir = TempDir::new("pair");
     let certificates = dir.certificates();
     let certificates: Vec<&str> = certificates.iter().map(String::as_str).collect();
     let backup = dir.path("backup");
-    let feed_port = free_port().to_string();
     let mut options = vec![
         "--feed-replicas-on",
-        &feed_port,
+        "0",
         "--backup-to",
         &backup,
         "--backup-every",
@@ -220,7 +221,7 @@ fn two_servers_given_certificates_send_a_new_players_key_to_the_replica() {
         assert!(start.elapsed() < LIMIT, "no backup");
         thread::sleep(Duration::from_millis(50));
     }
-    let follow = format!("127.0.0.1:{feed_port}");
+    let follow = feed_address(&said);
     let mut options = vec!["--follow", &follow];
     options.extend_from_slice(&certificates);
     let (_replica, _, replica_port) = serve(&dir, "replica", &options);
@@ -240,7 +241,6 @@ fn two_servers_given_certificates_send_a_new_players_key_to_the_replica() {
 
 #[test]
 fn serve_without_certificates_says_that_nothing_between_servers_is_encrypted() {
-    let _alone = alone();
     let dir = TempDir::new("clear");
     assert!(
         dir.run("primary", &["branch", BRANCH, "--from", "main"])
@@ -252,9 +252,8 @@ fn serve_without_certificates_says_that_nothing_between_servers_is_encrypted() {
             .status
             .success()
     );
-    let feed_port = free_port().to_string();
 
-    let (_feeding, said, _) = serve(&dir, "primary", &["--feed-replicas-on", &feed_port]);
+    let (_feeding, said, _) = serve(&dir, "primary", &["--feed-replicas-on", "0"]);
     let (_alone, said_alone, _) = serve(&dir, "alone", &[]);
 
     assert!(
@@ -266,12 +265,10 @@ fn serve_without_certificates_says_that_nothing_between_servers_is_encrypted() {
 
 #[test]
 fn serve_refuses_certificates_it_cannot_use() {
-    let _alone = alone();
     let dir = TempDir::new("refused");
     let certificates = dir.certificates();
     let [cert, cert_file, key, key_file, ca, ca_file] = certificates.each_ref().map(String::as_str);
-    let feed_port = free_port().to_string();
-    let feeds = ["serve", BRANCH, "--feed-replicas-on", &feed_port];
+    let feeds = ["serve", BRANCH, "--feed-replicas-on", "0"];
     let run = |more: &[&str]| {
         let output = dir.run("primary", &[&feeds[..], more].concat());
         assert_eq!(output.status.code(), Some(2), "{more:?}");
