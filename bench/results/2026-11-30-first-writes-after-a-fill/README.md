@@ -36,6 +36,7 @@ machine. Synthetic data only, 32-byte values, a million keys.
 | `first-writes.sh` | The script as it ran | |
 | `container-stalled-sync.csv` | `stalled-sync.sh <binary> 5`, in the container: the rows sent at once, with every sync of held puts followed by a sleep of 0, 150 or 400 ms while the store is still held | the same, with that sleep |
 | `stalled-sync.sh` | The script as it ran | |
+| `stalled-sync.patch` | The sleep and the script's rounds, as a change to the trial branch's code | |
 
 Each round starts a server on a fresh log with a plain-async table,
 fills it from 50 clients sending 64 at a time, and then sends 300,000
@@ -94,13 +95,18 @@ the six without. So the syncs were made that long
 - **With 4 MiB a stalled sync makes every client wait for the rest of
   it.** A sync starts once half the bound is held, so the puts that
   come meanwhile have 2 MiB at most; these clients fill that in well
-  under 150 ms, and each then has one put queued behind the sync. The
+  under 150 ms, and each then has one put queued behind the sync (the
+  counts as read below). The
   row gave 141,978 to 143,266 writes a second where it gave 295,567 to
   314,795 without the stall. This is what the earlier runner showed.
 - **With 48 MiB a stall of 150 ms made no write wait**, and the row
-  gave what it gives without one. With 400 ms one put of each client
-  found no room, in the first sync only: the fill, slowed by the same
-  stalls, had left the store nearly full.
+  gave what it gives without one. With 400 ms the count of puts that
+  found no room was 16 in every round, where it was 208 with 4 MiB over
+  13 syncs: read as one put of each of the 8 clients in one sync,
+  counted twice because such a put looks twice, and that sync as the
+  first, which writes what the fill, slowed by the same stalls, had
+  left. That reading is from the counts and the code, and was not
+  checked sync by sync.
 
 The bound is what a failure can lose, so it stays a bound: a disk that
 stalls for longer than these clients need to write half of it still
