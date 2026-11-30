@@ -22,7 +22,7 @@
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -120,11 +120,6 @@ fn umbrachyx(log: &Path, args: &[&str]) -> Command {
     command
 }
 
-fn free_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("binds");
-    listener.local_addr().expect("has an address").port()
-}
-
 fn set(key: &str, value: &str) -> Vec<u8> {
     format!(
         "*3\r\n$3\r\nSET\r\n${}\r\n{key}\r\n${}\r\n{value}\r\n",
@@ -180,10 +175,21 @@ fn run(log: &Path, args: &[&str]) {
     assert!(status.success(), "{args:?} fails");
 }
 
-/// Starts `serve` with `options` and waits until it listens on `port`.
-fn serve(log: &Path, errors: &Path, port: u16, options: &[&str]) -> Server {
-    let port_text = port.to_string();
-    let mut args = vec!["serve", BRANCH, "--port", &port_text];
+/// The port a server said it holds, on the line of what it printed that
+/// starts with `said` and ends with the address.
+fn port_said(errors: &Path, said: &str) -> Option<u16> {
+    let printed = std::fs::read_to_string(errors).ok()?;
+    let line = printed.lines().find(|line| line.starts_with(said))?;
+    line.rsplit(':').next()?.trim().parse().ok()
+}
+
+/// Starts `serve` with `options` on a port the system chooses, waits
+/// until it listens, and returns it with that port. No port is named
+/// before the server holds it: named first, it can be given to another
+/// socket in between, and a server that fails to bind was once taken
+/// for one that listens because something else answered there.
+fn serve(log: &Path, errors: &Path, options: &[&str]) -> (Server, u16) {
+    let mut args = vec!["serve", BRANCH, "--port", "0"];
     args.extend_from_slice(options);
     let mut server = Server(
         umbrachyx(log, &args)
@@ -193,8 +199,10 @@ fn serve(log: &Path, errors: &Path, port: u16, options: &[&str]) -> Server {
     );
     let started = Instant::now();
     while started.elapsed() < START_TIMEOUT {
-        if TcpStream::connect(("127.0.0.1", port)).is_ok() {
-            return server;
+        if let Some(port) = port_said(errors, "serving ")
+            && TcpStream::connect(("127.0.0.1", port)).is_ok()
+        {
+            return (server, port);
         }
         if let Some(status) = server.0.try_wait().expect("checks the server") {
             panic!(
@@ -204,7 +212,10 @@ fn serve(log: &Path, errors: &Path, port: u16, options: &[&str]) -> Server {
         }
         thread::sleep(START_WAIT);
     }
-    panic!("the server did not listen on {port}");
+    panic!(
+        "the server did not say where it listens: {}",
+        std::fs::read_to_string(errors).unwrap_or_default()
+    );
 }
 
 /// A primary that waits for its replica, and the replica, made from a
@@ -228,9 +239,7 @@ fn pair(dir: &TempDir, between: Between) -> (Server, u16, Server, u16) {
     );
     run(&primary, &["backup", backup]);
     run(&replica, &["restore", backup]);
-    let (port, feed, replica_port) = (free_port(), free_port(), free_port());
-    let feed_text = feed.to_string();
-    let mut options = vec!["--feed-replicas-on", feed_text.as_str()];
+    let mut options = vec!["--feed-replicas-on", "0"];
     if std::env::var_os(NO_WAIT_ENV).is_none() {
         options.extend(["--wait-for-replica", WAIT_FOR_REPLICA]);
     }
@@ -239,11 +248,16 @@ fn pair(dir: &TempDir, between: Between) -> (Server, u16, Server, u16) {
         Between::Certificates => certificates(dir),
     };
     options.extend(certificates.iter().map(String::as_str));
-    let primary = serve(&primary, &dir.path("primary.err"), port, &options);
+    let (primary, port) = serve(&primary, &dir.path("primary.err"), &options);
+    let feed = port_said(
+        &dir.path("primary.err"),
+        "handing the log to replicas that ask on ",
+    )
+    .expect("the primary said where replicas ask");
     let follow = format!("127.0.0.1:{feed}");
     let mut options = vec!["--follow", follow.as_str()];
     options.extend(certificates.iter().map(String::as_str));
-    let replica = serve(&replica, &dir.path("replica.err"), replica_port, &options);
+    let (replica, replica_port) = serve(&replica, &dir.path("replica.err"), &options);
     (primary, port, replica, replica_port)
 }
 
@@ -351,7 +365,17 @@ fn kill_rounds(name: &str, rounds: u32, between: Between) {
         // At once: an acknowledged write was on the replica before its
         // writer heard of it.
         let mut replica = BufReader::new(
-            TcpStream::connect(("127.0.0.1", replica_port)).expect("the replica still answers"),
+            TcpStream::connect(("127.0.0.1", replica_port)).unwrap_or_else(|error| {
+                // It listened when the round began: what it said since
+                // is the only account of why it does not now.
+                let said = |name: &str| std::fs::read_to_string(dir.path(name)).unwrap_or_default();
+                panic!(
+                    "round {round} (seed {SEED:#x}): the replica no longer answers ({error}).\n\
+                     The replica said: {}\nThe primary said: {}",
+                    said("replica.err"),
+                    said("primary.err"),
+                )
+            }),
         );
         for (key, value) in &acknowledged {
             assert_eq!(
