@@ -5,8 +5,10 @@
 # bench/umbrachyx.sh, bench/valkey.sh, bench/postgres.sh,
 # bench/connections.sh, bench/memory.sh, bench/mixed.sh and the diff and load comparison
 # with Dolt (the compare example and bench/dolt.sh, over
-# a million records) several times, then the robustness tests and the
-# server next to noisy neighbours (bench/colocated.sh), and writes
+# a million records) several times, then the robustness tests, the
+# restart (bench/restart.sh), the writes beside a backup
+# (bench/backup.sh) and the server next to noisy neighbours
+# (bench/colocated.sh), and writes
 # everything with a description of the machine to
 # ~/umbrachyx-results/<date>-<machine>/.
 #
@@ -28,8 +30,23 @@ dolt_records=1000000
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 out="$HOME/umbrachyx-results/$(date -u +%F)-$machine"
 
-sudo apt-get update -qq
-sudo apt-get install -y -qq build-essential git pkg-config curl postgresql stress-ng >/dev/null
+# A mirror can answer 404 for a package right after an update; tried
+# again with a fresh list, since a start that fails here costs the
+# margin of a machine that deletes itself after three hours.
+installed=
+for _ in 1 2 3 4 5; do
+  if sudo apt-get update -qq &&
+    sudo apt-get install -y -qq --fix-missing build-essential git pkg-config curl postgresql stress-ng >/dev/null; then
+    installed=yes
+    break
+  fi
+  echo "cloud.sh: installing packages failed, trying again in 20 s" >&2
+  sleep 20
+done
+if [ -z "$installed" ]; then
+  echo "cloud.sh: the packages could not be installed; nothing was measured" >&2
+  exit 1
+fi
 # bench/postgres.sh makes its own server on the scratch disk; the one the
 # package starts would only take memory and processor time from the runs.
 sudo systemctl disable --now postgresql >/dev/null 2>&1 || true
@@ -79,6 +96,10 @@ cd "$repo"
   "$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)/postgres" --version
 } >"$out/machine.txt"
 
+# So that a look at the output a few minutes in tells a failed start
+# from a slow one.
+echo "cloud.sh: set up at $(date -u +%FT%TZ); measuring into $out" >&2
+
 for run in $(seq 1 "$runs"); do
   mkdir -p "$out/run-$run"
   bench/umbrachyx.sh >"$out/run-$run/umbrachyx.csv"
@@ -104,6 +125,14 @@ done
 
 # Once: how long a restart takes after five million writes.
 bench/restart.sh >"$out/restart.csv" 2>"$out/restart.stderr.txt" || true
+
+# What a server's own backup costs the clients that write meanwhile,
+# three rounds each with the backup beside the logs and then on the disk the
+# system runs on, which is another one.
+bench/backup.sh >"$out/backup-same-disk.csv" 2>"$out/backup-same-disk.stderr.txt" || true
+mkdir -p "$HOME/umbrachyx-backups"
+bench/backup.sh "$HOME/umbrachyx-backups" >"$out/backup-other-disk.csv" 2>"$out/backup-other-disk.stderr.txt" || true
+rm -rf "$HOME/umbrachyx-backups"
 
 # Last, so a neighbour left running by a failure cannot disturb a
 # benchmark. A failure is kept in the file with what ran before it.
