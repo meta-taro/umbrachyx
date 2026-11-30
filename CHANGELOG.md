@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Up to 48 MiB of writes to plain-async tables may be answered and
+  not yet on disk, where it was 4 MiB.** A failure can lose that much
+  of them at most, and still never more than `--sync-every` of them in
+  time. Sent many at a time to a slow disk, a write that found no room
+  waited for it: on a CI runner, writes sent 64 at a time went from a
+  median of 685,401 a second to 1,047,669, and the wait of one in a
+  hundred from 78–154 ms to 5.6–7.1
+  (`bench/results/2026-11-30-ci-runner-bound-on-held-puts/`).
 - **A `SET` to a plain-async table that arrives as a sync begins no
   longer queues behind it.** Two or three puts for each sync found the
   turn just taken, joined the queue and waited for as long as the disk
