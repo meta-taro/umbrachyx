@@ -31,7 +31,7 @@
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::backup::Origin;
 use super::follow::{Feed, Follower};
@@ -157,6 +157,11 @@ struct Core<S: Storage, C: Clock> {
     aside: Mutex<Option<Aside>>,
     /// Whether `aside` holds one, so that asking costs no lock.
     is_aside_open: AtomicBool,
+    /// Whether a sync of the held puts has the turn and has not yet
+    /// said whether it holds puts beside the store: a put that finds
+    /// the turn taken is then better off looking for `aside`, a few
+    /// instructions away, than joining the queue behind the sync.
+    is_about_to_sync: AtomicBool,
 }
 
 impl<S: Storage, C: Clock> Core<S, C> {
@@ -174,6 +179,15 @@ impl<S: Storage, C: Clock> Core<S, C> {
             }
             return;
         };
+        if held.is_filling_with_unsynced_puts() && group.iter().all(|job| !job.waits_for_the_disk) {
+            // Puts that found no room. Written with the held ones they
+            // would keep the store for as long as the disk takes, and
+            // every put that came meanwhile with it; the held ones are
+            // written first, the way puts are answered through, and
+            // these then have room. If that fails, the log refuses
+            // these too and says why.
+            let _ = self.sync_held(held, true);
+        }
         let before = held.log_records();
         let answers = write_group(held, group, &self.published);
         self.note_unsynced(held);
@@ -226,7 +240,11 @@ impl<S: Storage, C: Clock> Core<S, C> {
             }
         };
         let Some(_turn) = self.turns.take_if_idle(self.look_for_the_turn) else {
-            return Err(puts);
+            return if has_writes_out {
+                Err(puts)
+            } else {
+                self.hold_aside_once_open(puts)
+            };
         };
         let mut store = lock(&self.store);
         let Some(store) = store.as_mut() else {
@@ -283,6 +301,24 @@ impl<S: Storage, C: Clock> Core<S, C> {
         }
     }
 
+    /// As [`Core::hold_aside`], for a put that found the turn taken:
+    /// if it is taken for a sync of the held puts, the put looks for as long as it would for the turn until that sync
+    /// holds puts beside the store. Queued instead, it would wait for
+    /// the disk behind it.
+    fn hold_aside_once_open(&self, puts: Vec<Edit>) -> Result<HeldEarly, Vec<Edit>> {
+        let since = Instant::now();
+        while self.is_about_to_sync.load(Ordering::Acquire) {
+            if self.is_aside_open.load(Ordering::Acquire) {
+                break;
+            }
+            if since.elapsed() >= self.look_for_the_turn {
+                return Err(puts);
+            }
+            std::hint::spin_loop();
+        }
+        self.hold_aside(puts)
+    }
+
     fn publish(&self, store: &Store<S, C>) {
         let view = Arc::new(store.view());
         *self
@@ -327,13 +363,30 @@ impl<S: Storage, C: Clock> Core<S, C> {
     /// store and are in it, not yet written, when this returns.
     fn sync_puts(&self, takes_more: bool) -> Result<(), StoreError> {
         self.write_queue();
+        // Said only now: while the queue was written, a put that found
+        // the turn taken had a write's sync to wait out, and is better
+        // queued.
+        self.is_about_to_sync.store(takes_more, Ordering::Release);
         let mut store = lock(&self.store);
-        let store = store.as_mut().ok_or(StoreError::Stopped)?;
+        let Some(store) = store.as_mut() else {
+            self.is_about_to_sync.store(false, Ordering::Release);
+            return Err(StoreError::Stopped);
+        };
+        self.sync_held(store, takes_more)
+    }
+
+    /// Writes the puts `store` holds ahead of the disk, as
+    /// [`Core::sync_puts`] says. The caller holds the turn and the
+    /// store.
+    fn sync_held(&self, store: &mut Store<S, C>, takes_more: bool) -> Result<(), StoreError> {
         if takes_more && self.answers_puts_early() && store.has_unsynced_puts() {
             let mut aside = lock(&self.aside);
             *aside = store.aside();
             self.is_aside_open.store(aside.is_some(), Ordering::Release);
         }
+        // Said after the place beside the store is there, or is known
+        // not to be: whoever looks for it has its answer.
+        self.is_about_to_sync.store(false, Ordering::Release);
         let synced = store.sync_puts();
         // Closed before the store is let go: a put that finds it shut
         // waits for the store, and so comes after the ones taken in.
@@ -572,6 +625,7 @@ where
                 held_early: AtomicU64::new(0),
                 aside: Mutex::new(None),
                 is_aside_open: AtomicBool::new(false),
+                is_about_to_sync: AtomicBool::new(false),
             }),
         }
     }
