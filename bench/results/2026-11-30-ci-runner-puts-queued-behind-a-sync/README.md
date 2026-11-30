@@ -65,6 +65,11 @@ The slowest write of a row, in milliseconds, eight rounds:
   for the place beside the store and did not find it in time, yet no
   write of those rows took longer than 5.1 ms. And two of the eight
   first rows after the server was filled had a write of 36 and 112 ms.
+  (Explained since: the puts looking in vain are written by the turn
+  they found taken, before it syncs; and the two slow writes waited
+  because the bound, 4 MiB then, was reached during a sync that took
+  over 300 ms. See
+  [`../2026-11-30-first-writes-after-a-fill/`](../2026-11-30-first-writes-after-a-fill/).)
 - **Sent 64 at a time on the slower disk, writes still wait**, one in a
   hundred for 77 to 84 ms. There the place beside the store was full
   about 2,100 to 2,600 times a round: at 900,000 writes a second more

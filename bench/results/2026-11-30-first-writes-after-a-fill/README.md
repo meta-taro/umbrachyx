@@ -6,8 +6,14 @@ two of eight rounds had one write of 36 and 112 ms in the first row
 after the server was filled, from 8 clients, and nothing counted there
 said why: the counts of that row could not be told from the fill's. This
 run fills a fresh server the same way and counts the first row apart
-from the fill, to see whether the fill leaves something the first
-writes then wait for.
+from the fill, and then does it again with a build whose syncs are made
+to stall.
+
+**What it found: those writes waited because the puts held ahead of the
+disk had reached their bound, which was 4 MiB then.** A sync that
+stalls for 150 ms and more leaves no room for the puts that come
+meanwhile. The bound is 48 MiB since, and with it the same stall makes
+no write wait.
 
 ## Machines
 
@@ -28,6 +34,8 @@ machine. Synthetic data only, 32-byte values, a million keys.
 | `ci-runner.csv` | `first-writes.sh <binary> 16` | `8a113ce` with counters and the bound read from the environment, on a branch made for the trial |
 | `container.csv` | `first-writes.sh <binary> 12` | the same |
 | `first-writes.sh` | The script as it ran | |
+| `container-stalled-sync.csv` | `stalled-sync.sh <binary> 5`, in the container: the rows sent at once, with every sync of held puts followed by a sleep of 0, 150 or 400 ms while the store is still held | the same, with that sleep |
+| `stalled-sync.sh` | The script as it ran | |
 
 Each round starts a server on a fresh log with a plain-async table,
 fills it from 50 clients sending 64 at a time, and then sends 300,000
@@ -69,10 +77,31 @@ held puts that ended during it:
 - In five rounds held puts were being written when the 8 clients
   started; their slowest writes were like the others'.
 
-So the 36 and 112 ms of the earlier run are not explained by these
-counts. They were seen on a runner whose syncs took up to 351 ms. On a
-runner of the same kind the same day, Valkey's first rows had one write
-of 37 and of 253 ms
-([`../2026-11-30-ci-runner-bound-on-held-puts/`](../2026-11-30-ci-runner-bound-on-held-puts/)).
-Neither machine here had a sync that long, so what a stall of the disk
-of that length does to the first row is still not measured.
+Neither machine had a sync as long as the earlier runner's, which took
+up to 351 ms in the two rounds with the slow write and 73 to 155 ms in
+the six without. So the syncs were made that long
+(`container-stalled-sync.csv`, five rounds each):
+
+| Sync stalled for | Bound | Slowest write of the row, ms | Rounds in which a put found no room |
+|---|---|---|---|
+| 0 ms | 4 MiB | 1.8 to 2.4 | 0 of 5 |
+| 0 ms | 48 MiB | 1.0 to 2.2 | 0 of 5 |
+| 150 ms | 4 MiB | 107.5 to 112.8 | 5 of 5 |
+| 150 ms | 48 MiB | 1.7 to 3.3 | 0 of 5 |
+| 400 ms | 4 MiB | 356.6 to 370.7 | 5 of 5 |
+| 400 ms | 48 MiB | 12.9 to 23.7 | 5 of 5 |
+
+- **With 4 MiB a stalled sync makes every client wait for the rest of
+  it.** A sync starts once half the bound is held, so the puts that
+  come meanwhile have 2 MiB at most; these clients fill that in well
+  under 150 ms, and each then has one put queued behind the sync. The
+  row gave 141,978 to 143,266 writes a second where it gave 295,567 to
+  314,795 without the stall. This is what the earlier runner showed.
+- **With 48 MiB a stall of 150 ms made no write wait**, and the row
+  gave what it gives without one. With 400 ms one put of each client
+  found no room, in the first sync only: the fill, slowed by the same
+  stalls, had left the store nearly full.
+
+The bound is what a failure can lose, so it stays a bound: a disk that
+stalls for longer than these clients need to write half of it still
+makes them wait.

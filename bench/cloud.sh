@@ -126,8 +126,8 @@ done
 # Once: how long a restart takes after five million writes.
 bench/restart.sh >"$out/restart.csv" 2>"$out/restart.stderr.txt" || true
 
-# Once: what a server's own backup costs the clients that write
-# meanwhile, with the backup beside the logs and then on the disk the
+# What a server's own backup costs the clients that write meanwhile,
+# three rounds each with the backup beside the logs and then on the disk the
 # system runs on, which is another one.
 bench/backup.sh >"$out/backup-same-disk.csv" 2>"$out/backup-same-disk.stderr.txt" || true
 mkdir -p "$HOME/umbrachyx-backups"
