@@ -33,10 +33,18 @@ use super::{Clock, Store, StoreError};
 use crate::log::record::edits_len;
 use crate::log::{Edit, Engine, LogError, Record, Storage};
 
-/// The most bytes of puts held in memory and not yet in the log. Small
-/// beside a record's limit, so held puts nearly always fit the frame of
-/// the write that carries them.
-pub(super) const MAX_UNSYNCED_LEN: usize = 4 * 1024 * 1024;
+/// The most bytes of puts held in memory and not yet in the log: what a
+/// failure can lose of them at most, whatever `--sync-every` is. Under a
+/// record's limit, so they are written as one record; a write that
+/// would pass that limit with them has them written first.
+///
+/// It was 4 MiB. Sent many at a time to a disk whose sync takes tens
+/// of milliseconds, more than that comes during one sync, and a put
+/// that finds no room waits for the disk: with 48 MiB a CI runner gave
+/// half as many writes again as with 4, and the wait of one write in a
+/// hundred fell from about 80 ms to 6.
+pub(super) const MAX_UNSYNCED_LEN: usize = 48 * 1024 * 1024;
+const _: () = assert!(MAX_UNSYNCED_LEN < crate::log::MAX_PAYLOAD_LEN);
 
 /// Puts applied to the map and not yet in the log, oldest first.
 #[derive(Debug, Default)]

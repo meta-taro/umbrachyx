@@ -1911,8 +1911,8 @@ So a table can be declared to keep no history at all.
   log keeps the order things were answered in, and a write that waited
   for the disk never survives without the puts answered before it. The
   log still has at most one unsynced frame, so recovery is unchanged.
-  What is held is bounded at 4 MiB: past it a put waits for the disk
-  like any other.
+  What is held is bounded, at 4 MiB when this was written and at 48
+  since (below): past it a put waits for the disk like any other.
 - **The thread that reads a put holds it** (measured, taken). A put
   that waits for no sync was still handed to the one thread that
   writes, which applied it and woke the serving thread with the answer:
@@ -1926,7 +1926,7 @@ So a table can be declared to keep no history at all.
   microseconds at most (none on a machine with one processor), and only
   while whoever has it is another thread holding puts: if a write that
   waits for the disk has the turn or is queued, if something is queued
-  that they must not go ahead of, or if 4 MiB is held already, they go
+  that they must not go ahead of, or if as much is held already as may be, they go
   to the thread that writes as before. Looking through a sync was tried
   first and kept every connection of the serving thread waiting: beside
   clients writing a table with history, in a Linux container, reads
@@ -1962,10 +1962,10 @@ So a table can be declared to keep no history at all.
   holds its puts beside it: applied to the map, which takes puts
   without the store, in the order they come, and taken into the store
   when the sync ends, behind the puts just written and ahead of
-  anything queued; within the same 4 MiB as the puts being written,
+  anything queued; within the same bound as the puts being written,
   so no more is ever ahead of the disk than before, and never for a
   connection with writes of its own still queued, which they must not
-  go ahead of. And the thread that writes is told when half of 4 MiB is held and
+  go ahead of. And the thread that writes is told when half of the bound is held and
   syncs then, so that the sync is this one, which puts are answered
   through, and not the one a put that found no room would cause. What
   a plain-async table promises is as before: the log holds the puts in
@@ -1991,7 +1991,28 @@ So a table can be declared to keep no history at all.
   puts, and a put that finds it so looks for that place for as long as
   it would look for the turn. On a runner whose syncs took 19 to 39 ms,
   the slowest write from 64 and 256 clients was 1.0 to 5.1 ms in eight
-  rounds of eight. Syncing on
+  rounds of eight.
+- **Up to 48 MiB of answered puts may be ahead of the disk, where it
+  was 4** (measured, taken; it overturns "a higher bound, not kept"
+  above, and was the owner's decision). When 48 MiB was first tried, a
+  put waited for every sync anyway, and the bound gave a tenth more.
+  Since puts are answered through a sync, the bound is what is left:
+  sent 64 at a time to a disk whose sync takes tens of milliseconds,
+  more than 4 MiB comes during one sync, and a put that finds no room
+  waits for the disk. On one CI runner of four virtual CPUs, each bound
+  and Valkey in turn for five rounds
+  ([`bench/results/2026-11-30-ci-runner-bound-on-held-puts/`](../bench/results/2026-11-30-ci-runner-bound-on-held-puts/)),
+  the median of writes a second sent 64 at a time was 685,401 with
+  4 MiB, 987,167 with 16 and 1,047,669 with 48, against Valkey's
+  856,531 with `appendfsync everysec`; one write in a hundred waited
+  78 to 154 ms, 62 to 80, and 5.6 to 7.1, against Valkey's 9.2 to 10.5.
+  The rows from 1, 8, 64 and 256 clients never reach the bound and did
+  not move. What it costs: a failure can lose up to 48 MiB of puts that
+  were answered, not 4, and that much more memory can be held at the
+  worst. What a plain-async table promises in time is unchanged — the
+  tail of what was answered, never more than `--sync-every` of it —
+  and Valkey with `everysec` has no bound in bytes. 48 and not more:
+  the held puts are written as one record, and a record takes 64 MiB. Syncing on
   a thread of its own, the store let go, would have done as much and
   touched what every other write relies on — a record is in the log
   when it is durable — so it was not tried. On a CI runner of four

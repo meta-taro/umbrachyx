@@ -244,6 +244,9 @@ fn a_write_that_waits_for_the_disk_carries_the_earlier_puts() {
 /// without being asked.
 #[test]
 fn held_puts_are_written_once_they_pass_the_bound() {
+    // 48 MiB may be held; two megabytes more than that are put.
+    const BOUND: usize = 48 * 1024 * 1024;
+    const PUTS: usize = 50;
     let dir = TempDir::new("bound");
     let (store, disk) = mirrored(&dir);
     let committer = Committer::start(store);
@@ -251,17 +254,17 @@ fn held_puts_are_written_once_they_pass_the_bound() {
     let len = disk.len();
     let megabyte = "x".repeat(1024 * 1024);
 
-    for n in 0..6 {
+    for n in 0..PUTS {
         writer
             .put(vec![set(&format!("cache/{n}"), &megabyte)])
             .wait()
             .expect("puts");
     }
 
-    assert!(disk.len() > len + 4 * 1024 * 1024);
+    assert!(disk.len() > len + BOUND);
     drop(committer.stop());
     let store = open(&dir.log());
-    for n in 0..6 {
+    for n in 0..PUTS {
         assert!(value(&store, &format!("cache/{n}")).is_some());
     }
 }

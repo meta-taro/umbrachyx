@@ -428,8 +428,10 @@ fn a_set_is_answered_while_the_sets_before_it_are_being_synced() {
 /// wait for the disk, and every put behind it.
 #[test]
 fn held_puts_are_written_early_once_they_are_half_of_what_may_be_held() {
-    const VALUE_LEN: usize = 256 * 1024;
-    const PUTS: usize = 10;
+    // Half of the 48 MiB that may be held, and a little more.
+    const HALF: u64 = 24 * 1024 * 1024;
+    const VALUE_LEN: usize = 512 * 1024;
+    const PUTS: usize = 52;
     let dir = TempDir::new("half");
     // No timer writes them: only their size does.
     let (committer, address) = serve(dir.store(false), A_LONG_TIME);
@@ -443,10 +445,10 @@ fn held_puts_are_written_early_once_they_are_half_of_what_may_be_held() {
         assert_eq!(ask_line(&mut client, &["SET", &key, &value]), "+OK");
     }
 
-    // Nine of the ten pass half of 4 MiB; the write starts when told.
-    let written = (0..200).any(|_| {
+    // The forty-ninth passes half; the write starts when told.
+    let written = (0..400).any(|_| {
         thread::sleep(Duration::from_millis(10));
-        log_len() - len_before > 2 * 1024 * 1024
+        log_len() - len_before > HALF
     });
     assert!(written, "the log grew by {} bytes", log_len() - len_before);
     drop(committer.stop());
