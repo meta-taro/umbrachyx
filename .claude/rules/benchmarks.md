@@ -50,7 +50,7 @@ bench/memory.sh               # 同じ SET を2回流したときのメモリ（
 bench/mixed.sh                # 読みと書きを 95:5・80:20・50:50 で混ぜた負荷（同じクライアントで全サーバーを測る）
 bench/restart.sh              # 500万回書いたあとの再起動の時間とログの大きさ（1回）
 bench/everysec.sh             # plain-async のテーブルと Valkey の everysec を、毎回新しいサーバーで交互に（3周）
-bench/backup.sh [dir]         # サーバが自分でバックアップを取っている横での書き込み（3周ずつ：ログと同じディスク、別のディスク）
+bench/backup.sh [dir]         # サーバが自分でバックアップを取っている横での書き込み（ログと同じディスクで3周、別のディスクで1周）
 cargo run --release -p umbrachyx --example compare -- 1000000 <dir>   # 差分と読み込み（Dolt と同じデータ）
 bench/dolt.sh <dir>           # Dolt の差分と読み込み（Dolt 2.6.2 のリリース版）
 cargo test -p umbrachyx --release --test server_crash -- --ignored --nocapture

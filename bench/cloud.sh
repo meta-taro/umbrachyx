@@ -131,12 +131,14 @@ bench/restart.sh >"$out/restart.csv" 2>"$out/restart.stderr.txt" || true
 # on a fresh server: the rows of the runs above again, seconds apart.
 bench/everysec.sh >"$out/everysec.csv" 2>"$out/everysec.stderr.txt" || true
 
-# What a server's own backup costs the clients that write meanwhile,
-# three rounds each with the backup beside the logs and then on the disk the
-# system runs on, which is another one.
+# What a server's own backup costs the clients that write meanwhile:
+# three rounds with the backup beside the logs, then one with it on the
+# disk the system runs on, which is another one. One, because the
+# machine deletes itself three hours after it starts and the rest of
+# this script takes over two of them.
 bench/backup.sh >"$out/backup-same-disk.csv" 2>"$out/backup-same-disk.stderr.txt" || true
 mkdir -p "$HOME/umbrachyx-backups"
-bench/backup.sh "$HOME/umbrachyx-backups" >"$out/backup-other-disk.csv" 2>"$out/backup-other-disk.stderr.txt" || true
+bench/backup.sh "$HOME/umbrachyx-backups" 1 >"$out/backup-other-disk.csv" 2>"$out/backup-other-disk.stderr.txt" || true
 rm -rf "$HOME/umbrachyx-backups"
 
 # Last, so a neighbour left running by a failure cannot disturb a

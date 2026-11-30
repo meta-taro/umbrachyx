@@ -1,0 +1,40 @@
+diff --git a/bench/trial.sh b/bench/trial.sh
+index ddd657f..99bb45d 100755
+--- a/bench/trial.sh
++++ b/bench/trial.sh
+@@ -57,8 +57,9 @@ nproc
+ lscpu | grep -E '^(Model name|Thread|Core)'
+ echo 'name,bound_mib,pause_s,rps,p50_ms,p99_ms,max_ms,syncing_at_start,full_before,full,no_room,queued_taken,looked_in_vain,syncs,first_sync_us,first_sync_ended_us_after_start'
+ for _ in $(seq "$rounds"); do
+-  one at-once 4 0
+-  one paused 4 1
+-  one at-once 48 0
+-  one paused 48 1
++  for stall in 0 150 400; do
++    export UMBRACHYX_TRIAL_SYNC_STALL_MS="$stall"
++    one "stall-$stall" 4 0
++    one "stall-$stall" 48 0
++  done
+ done
+diff --git a/crates/umbrachyx/src/store/committer.rs b/crates/umbrachyx/src/store/committer.rs
+index 89e8266..c15fa83 100644
+--- a/crates/umbrachyx/src/store/committer.rs
++++ b/crates/umbrachyx/src/store/committer.rs
+@@ -445,6 +445,17 @@ impl<S: Storage, C: Clock> Core<S, C> {
+         let sync_since = std::time::Instant::now();
+         let had_puts = store.has_unsynced_puts();
+         let synced = store.sync_puts();
++        // Trial only: a disk that stalls, as a shared one was seen to.
++        if had_puts {
++            static STALL: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
++            let stall = *STALL.get_or_init(|| {
++                std::env::var("UMBRACHYX_TRIAL_SYNC_STALL_MS")
++                    .ok()
++                    .and_then(|ms| ms.parse().ok())
++                    .unwrap_or(0)
++            });
++            std::thread::sleep(Duration::from_millis(stall));
++        }
+         if had_puts {
+             let took = micros_since(sync_since);
+             self.trial.syncs.fetch_add(1, Ordering::Relaxed);
