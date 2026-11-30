@@ -38,6 +38,17 @@ use crate::log::{Edit, Engine, LogError, Record, Storage};
 /// the write that carries them.
 pub(super) const MAX_UNSYNCED_LEN: usize = 4 * 1024 * 1024;
 
+/// Trial only, not for merging: the bound, from the environment in MiB.
+fn max_unsynced_len() -> usize {
+    static LEN: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *LEN.get_or_init(|| {
+        std::env::var("UMBRACHYX_TRIAL_MAX_UNSYNCED_MIB")
+            .ok()
+            .and_then(|mib| mib.parse::<usize>().ok())
+            .map_or(MAX_UNSYNCED_LEN, |mib| mib * 1024 * 1024)
+    })
+}
+
 /// Puts applied to the map and not yet in the log, oldest first.
 #[derive(Debug, Default)]
 pub(super) struct Unsynced {
@@ -99,7 +110,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
             tables: self.tables.plain(),
             edits: Vec::new(),
             len: 0,
-            room: MAX_UNSYNCED_LEN.saturating_sub(self.unsynced.len),
+            room: max_unsynced_len().saturating_sub(self.unsynced.len),
         })
     }
 
@@ -121,7 +132,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
     /// Whether half of what may be held ahead of the disk is held: time
     /// to write it, while there is room for the puts that come meanwhile.
     pub fn is_filling_with_unsynced_puts(&self) -> bool {
-        self.unsynced.len > MAX_UNSYNCED_LEN / 2
+        self.unsynced.len > max_unsynced_len() / 2
     }
 
     /// Whether puts were answered that the log then refused. Readers
@@ -160,7 +171,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
             return Err(LogError::Poisoned.into());
         }
         let len = edits_len(&puts);
-        if self.unsynced.len + len > MAX_UNSYNCED_LEN {
+        if self.unsynced.len + len > max_unsynced_len() {
             return Ok(Some(puts));
         }
         self.apply_puts(&puts);
