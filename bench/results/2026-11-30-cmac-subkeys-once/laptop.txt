@@ -1,0 +1,48 @@
+# before, run 1
+value_bytes,operation,aes_siv_ns,here_ns
+32,seal,190,56
+32,open,187,69
+256,seal,271,186
+256,open,288,186
+4096,seal,2464,2350
+4096,open,2498,2365
+# after, run 1
+value_bytes,operation,aes_siv_ns,here_ns
+32,seal,187,45
+32,open,184,57
+256,seal,275,177
+256,open,292,185
+4096,seal,2473,2478
+4096,open,2512,2491
+# before, run 2
+value_bytes,operation,aes_siv_ns,here_ns
+32,seal,184,57
+32,open,184,70
+256,seal,270,188
+256,open,291,189
+4096,seal,3206,2633
+4096,open,2679,2461
+# after, run 2
+value_bytes,operation,aes_siv_ns,here_ns
+32,seal,187,44
+32,open,188,58
+256,seal,273,179
+256,open,296,192
+4096,seal,2520,2540
+4096,open,2522,2521
+# before, run 3
+value_bytes,operation,aes_siv_ns,here_ns
+32,seal,188,57
+32,open,188,72
+256,seal,272,193
+256,open,314,191
+4096,seal,2502,2392
+4096,open,2537,2416
+# after, run 3
+value_bytes,operation,aes_siv_ns,here_ns
+32,seal,182,44
+32,open,197,57
+256,seal,275,180
+256,open,295,191
+4096,seal,2509,2479
+4096,open,2521,2491

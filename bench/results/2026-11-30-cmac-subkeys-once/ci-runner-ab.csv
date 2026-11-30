@@ -1,0 +1,145 @@
+side,clients,test,rps,p50_latency_ms,p99_latency_ms
+old,"50 clients, 64 at a time",SET,100336.12,29.279,112.767
+old,"64 clients",SET,46104.20,1.015,2.727
+old,"256 clients",SET,60771.80,2.967,4.695
+old,"1 client",SET,6333.12,0.143,0.311
+old,"1 client",GET,46554.93,0.023,0.031
+old,"50 clients",GET,110803.33,0.231,0.367
+old,"50 clients, 16 at a time",GET,960614.81,0.791,1.119
+old,"resident KiB after 3.5 million SETs",,2244480,,
+old,"plain, 1 clients",SET,7150.52,0.135,0.263
+old,"plain, 8 clients",SET,31264.66,0.215,0.287
+old,"plain, 64 clients",SET,74962.52,0.615,0.863
+old,"plain, 256 clients",SET,78003.12,1.999,5.455
+old,"plain, 50 clients, 64 at a time",SET,603500.31,3.631,84.031
+old,"plain-async, 1 clients",SET,53361.79,0.015,0.023
+old,"plain-async, 8 clients",SET,98473.66,0.047,0.103
+old,"plain-async, 64 clients",SET,104712.05,0.303,0.455
+old,"plain-async, 256 clients",SET,112044.82,1.143,1.639
+old,"plain-async, 50 clients, 64 at a time",SET,1188354.12,1.959,9.903
+new,"50 clients, 64 at a time",SET,101517.69,28.751,111.039
+new,"64 clients",SET,48123.20,0.983,2.511
+new,"256 clients",SET,65316.79,2.751,6.015
+new,"1 client",SET,6977.39,0.135,0.279
+new,"1 client",GET,49578.58,0.023,0.031
+new,"50 clients",GET,113830.40,0.223,0.327
+new,"50 clients, 16 at a time",GET,1122334.50,0.631,1.591
+new,"resident KiB after 3.5 million SETs",,2238584,,
+new,"plain, 1 clients",SET,7508.07,0.127,0.223
+new,"plain, 8 clients",SET,33123.55,0.215,0.311
+new,"plain, 64 clients",SET,64288.01,0.639,1.607
+new,"plain, 256 clients",SET,84175.09,1.967,3.463
+new,"plain, 50 clients, 64 at a time",SET,599340.75,3.399,79.999
+new,"plain-async, 1 clients",SET,51111.68,0.023,0.031
+new,"plain-async, 8 clients",SET,95602.30,0.047,0.143
+new,"plain-async, 64 clients",SET,111669.46,0.287,0.439
+new,"plain-async, 256 clients",SET,103842.16,1.223,1.951
+new,"plain-async, 50 clients, 64 at a time",SET,1308044.38,1.799,8.031
+old,"50 clients, 64 at a time",SET,105496.36,26.863,111.615
+old,"64 clients",SET,43706.29,0.975,15.255
+old,"256 clients",SET,59612.52,2.855,15.991
+old,"1 client",SET,6169.79,0.135,0.447
+old,"1 client",GET,50200.80,0.023,0.031
+old,"50 clients",GET,106326.42,0.231,0.375
+old,"50 clients, 16 at a time",GET,1074113.88,0.687,1.375
+old,"resident KiB after 3.5 million SETs",,2243684,,
+old,"plain, 1 clients",SET,7221.00,0.127,0.327
+old,"plain, 8 clients",SET,31625.55,0.215,0.607
+old,"plain, 64 clients",SET,72595.28,0.631,1.247
+old,"plain, 256 clients",SET,87183.96,1.959,3.103
+old,"plain, 50 clients, 64 at a time",SET,559753.69,3.527,83.903
+old,"plain-async, 1 clients",SET,50761.42,0.023,0.031
+old,"plain-async, 8 clients",SET,96385.54,0.047,0.087
+old,"plain-async, 64 clients",SET,107181.13,0.295,0.463
+old,"plain-async, 256 clients",SET,98376.78,1.287,2.023
+old,"plain-async, 50 clients, 64 at a time",SET,1255492.75,1.807,4.479
+new,"50 clients, 64 at a time",SET,107758.62,26.799,110.527
+new,"64 clients",SET,52840.16,0.975,1.407
+new,"256 clients",SET,64935.07,2.759,5.647
+new,"1 client",SET,6556.09,0.143,0.375
+new,"1 client",GET,45045.04,0.023,0.063
+new,"50 clients",GET,99601.60,0.247,0.447
+new,"50 clients, 16 at a time",GET,1139601.12,0.647,0.919
+new,"resident KiB after 3.5 million SETs",,2242892,,
+new,"plain, 1 clients",SET,7347.81,0.135,0.183
+new,"plain, 8 clients",SET,32493.91,0.215,0.351
+new,"plain, 64 clients",SET,74349.44,0.623,0.871
+new,"plain, 256 clients",SET,89007.57,1.927,3.055
+new,"plain, 50 clients, 64 at a time",SET,617856.06,3.303,85.567
+new,"plain-async, 1 clients",SET,51586.28,0.023,0.031
+new,"plain-async, 8 clients",SET,95739.59,0.047,0.079
+new,"plain-async, 64 clients",SET,99453.02,0.327,0.487
+new,"plain-async, 256 clients",SET,103680.66,1.231,1.967
+new,"plain-async, 50 clients, 64 at a time",SET,1238390.12,1.807,5.591
+old,"50 clients, 64 at a time",SET,110198.91,26.431,110.911
+old,"64 clients",SET,54421.77,0.943,1.303
+old,"256 clients",SET,68399.45,2.559,6.359
+old,"1 client",SET,6925.69,0.135,0.191
+old,"1 client",GET,49382.71,0.023,0.031
+old,"50 clients",GET,104438.64,0.239,0.383
+old,"50 clients, 16 at a time",GET,1150086.25,0.655,0.927
+old,"resident KiB after 3.5 million SETs",,2246336,,
+old,"plain, 1 clients",SET,7433.01,0.127,0.199
+old,"plain, 8 clients",SET,27785.50,0.215,0.479
+old,"plain, 64 clients",SET,75872.54,0.615,0.863
+old,"plain, 256 clients",SET,72700.84,1.951,14.135
+old,"plain, 50 clients, 64 at a time",SET,542740.88,3.383,83.583
+old,"plain-async, 1 clients",SET,52966.10,0.015,0.023
+old,"plain-async, 8 clients",SET,97656.24,0.047,0.087
+old,"plain-async, 64 clients",SET,104220.95,0.295,0.839
+old,"plain-async, 256 clients",SET,101832.99,1.271,1.903
+old,"plain-async, 50 clients, 64 at a time",SET,1246882.88,1.751,6.863
+new,"50 clients, 64 at a time",SET,112625.30,25.647,107.711
+new,"64 clients",SET,55725.83,0.927,1.295
+new,"256 clients",SET,67181.73,2.663,5.103
+new,"1 client",SET,7079.65,0.135,0.191
+new,"1 client",GET,51466.80,0.023,0.031
+new,"50 clients",GET,108636.61,0.223,0.751
+new,"50 clients, 16 at a time",GET,1230012.25,0.599,0.887
+new,"resident KiB after 3.5 million SETs",,2245336,,
+new,"plain, 1 clients",SET,7513.43,0.127,0.175
+new,"plain, 8 clients",SET,32803.02,0.207,0.439
+new,"plain, 64 clients",SET,78864.35,0.591,0.855
+new,"plain, 256 clients",SET,85470.09,1.871,2.863
+new,"plain, 50 clients, 64 at a time",SET,657894.75,3.223,82.367
+new,"plain-async, 1 clients",SET,53008.21,0.015,0.031
+new,"plain-async, 8 clients",SET,98863.08,0.047,0.087
+new,"plain-async, 64 clients",SET,107238.60,0.303,0.455
+new,"plain-async, 256 clients",SET,99850.23,1.279,1.863
+new,"plain-async, 50 clients, 64 at a time",SET,1235330.50,1.807,4.279
+old,"50 clients, 64 at a time",SET,109908.23,26.271,110.527
+old,"64 clients",SET,54764.51,0.935,1.239
+old,"256 clients",SET,64453.76,2.743,7.351
+old,"1 client",SET,6969.13,0.135,0.247
+old,"1 client",GET,52938.06,0.023,0.023
+old,"50 clients",GET,108873.16,0.231,0.415
+old,"50 clients, 16 at a time",GET,1156738.00,0.647,0.951
+old,"resident KiB after 3.5 million SETs",,2238876,,
+old,"plain, 1 clients",SET,7397.82,0.127,0.255
+old,"plain, 8 clients",SET,31974.42,0.215,0.671
+old,"plain, 64 clients",SET,75815.01,0.607,1.247
+old,"plain, 256 clients",SET,87873.46,1.895,2.847
+old,"plain, 50 clients, 64 at a time",SET,631113.94,3.327,84.095
+old,"plain-async, 1 clients",SET,54975.26,0.015,0.023
+old,"plain-async, 8 clients",SET,101781.17,0.047,0.079
+old,"plain-async, 64 clients",SET,105652.41,0.311,0.431
+old,"plain-async, 256 clients",SET,111731.84,1.143,1.823
+old,"plain-async, 50 clients, 64 at a time",SET,1253132.88,1.703,3.751
+new,"50 clients, 64 at a time",SET,113552.48,25.391,108.543
+new,"64 clients",SET,54614.96,0.943,1.375
+new,"256 clients",SET,67181.73,2.679,4.215
+new,"1 client",SET,6959.43,0.135,0.271
+new,"1 client",GET,51679.59,0.023,0.023
+new,"50 clients",GET,108401.09,0.239,0.351
+new,"50 clients, 16 at a time",GET,1139601.12,0.655,0.951
+new,"resident KiB after 3.5 million SETs",,2245556,,
+new,"plain, 1 clients",SET,7480.83,0.127,0.223
+new,"plain, 8 clients",SET,30618.49,0.215,0.431
+new,"plain, 64 clients",SET,73691.97,0.631,1.087
+new,"plain, 256 clients",SET,87989.44,1.935,3.551
+new,"plain, 50 clients, 64 at a time",SET,644329.88,3.247,76.799
+new,"plain-async, 1 clients",SET,52205.69,0.023,0.023
+new,"plain-async, 8 clients",SET,98570.72,0.047,0.103
+new,"plain-async, 64 clients",SET,102092.91,0.327,0.455
+new,"plain-async, 256 clients",SET,98814.23,1.303,1.855
+new,"plain-async, 50 clients, 64 at a time",SET,1248439.50,1.815,4.527

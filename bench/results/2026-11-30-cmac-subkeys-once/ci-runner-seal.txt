@@ -1,0 +1,52 @@
+CPU(s):                                  4
+Model name:                              AMD EPYC 9V45 96-Core Processor
+Thread(s) per core:                      2
+Core(s) per socket:                      2
+# old, run 1
+value_bytes,operation,aes_siv_ns,here_ns
+32,seal,137,95
+32,open,141,111
+256,seal,326,295
+256,open,334,333
+4096,seal,4116,3973
+4096,open,4057,3979
+# new, run 1
+value_bytes,operation,aes_siv_ns,here_ns
+32,seal,147,77
+32,open,151,94
+256,seal,338,282
+256,open,338,286
+4096,seal,4065,4010
+4096,open,4167,4104
+# old, run 2
+value_bytes,operation,aes_siv_ns,here_ns
+32,seal,137,96
+32,open,139,111
+256,seal,321,296
+256,open,337,311
+4096,seal,4131,4070
+4096,open,4098,4008
+# new, run 2
+value_bytes,operation,aes_siv_ns,here_ns
+32,seal,152,79
+32,open,152,93
+256,seal,334,276
+256,open,367,287
+4096,seal,4113,4064
+4096,open,4180,3993
+# old, run 3
+value_bytes,operation,aes_siv_ns,here_ns
+32,seal,134,97
+32,open,143,109
+256,seal,364,294
+256,open,366,298
+4096,seal,4071,4023
+4096,open,4027,4031
+# new, run 3
+value_bytes,operation,aes_siv_ns,here_ns
+32,seal,155,76
+32,open,148,93
+256,seal,328,280
+256,open,333,288
+4096,seal,4063,4068
+4096,open,4145,4142

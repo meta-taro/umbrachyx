@@ -2,26 +2,29 @@
 //! done once.
 //!
 //! The `aes-siv` crate expands the key of the counter mode inside every
-//! call, and starts S2V from a block it works out again each time. For a
-//! value of a few tens of bytes that setup is most of the cost: on a
-//! laptop, sealing 32 bytes took 185 to 191 ns and opening them 181 to
-//! 196, and here 56 to 57 and 72 to 73 (the ignored test
+//! call, starts S2V from a block it works out again each time, and
+//! through `cmac` encrypts a block of zeros again for each of the two
+//! tags S2V takes. For a value of a few tens of bytes that setup is most
+//! of the cost: on a laptop, sealing 32 bytes took 182 to 190 ns and
+//! opening them 184 to 197, and here 44 to 45 and 57 to 58 (the ignored test
 //! `what_sealing_costs` below prints both;
-//! `bench/results/2026-11-25-laptop-siv/`).
+//! `bench/results/2026-11-30-cmac-subkeys-once/`).
 //!
-//! This is the same construction from the same RustCrypto parts (`aes`,
-//! `cmac`, `ctr`, `dbl`), and gives the same bytes: the tests seal and
-//! open against `aes-siv` itself. It takes exactly one header, which is
-//! all the store uses: the key a value is stored under.
+//! This is the same construction from RustCrypto's block cipher and
+//! counter mode (`aes`, `ctr`, `dbl`), with CMAC (RFC 4493) written out
+//! over that cipher, and gives the same bytes: the tests seal and open
+//! against `aes-siv` itself. It takes exactly one header, which is all
+//! the store uses: the key a value is stored under.
 
 use aes::Aes256;
 use cipher::consts::U16;
-use cipher::{Array, InnerIvInit, KeyInit, StreamCipherCore};
-use cmac::Cmac;
+use cipher::{
+    Array, BlockCipherEncBackend, BlockCipherEncClosure, BlockCipherEncrypt, BlockSizeUser,
+    InnerIvInit, KeyInit, StreamCipherCore,
+};
 use ctr::CtrCore;
 use ctr::flavors::Ctr128BE;
 use dbl::Dbl;
-use digest::{FixedOutputReset, Mac};
 use subtle::ConstantTimeEq;
 
 use crate::keys::{KEY_LEN, Key};
@@ -32,7 +35,7 @@ pub(crate) const TAG_LEN: usize = 16;
 type Block = Array<u8, U16>;
 
 pub(crate) struct Siv {
-    mac: Cmac<Aes256>,
+    mac: Mac,
     cipher: Aes256,
     /// The CMAC of a block of zeros, which S2V starts from for every
     /// value.
@@ -44,10 +47,8 @@ impl Siv {
     /// the counter mode.
     pub(crate) fn new(key: &Key) -> Self {
         let (mac_key, cipher_key) = key.split_at(KEY_LEN / 2);
-        let mut mac =
-            <Cmac<Aes256> as KeyInit>::new_from_slice(mac_key).expect("half the key is 32 bytes");
-        Mac::update(&mut mac, &[0; TAG_LEN]);
-        let start = mac.finalize_fixed_reset();
+        let mac = Mac::new(Aes256::new_from_slice(mac_key).expect("half the key is 32 bytes"));
+        let start = mac.of(&[0; TAG_LEN]);
         Self {
             mac,
             cipher: Aes256::new_from_slice(cipher_key).expect("half the key is 32 bytes"),
@@ -87,23 +88,21 @@ impl Siv {
 
     /// The tag of `value` under `header`: S2V of RFC 5297, section 2.4,
     /// for one header.
-    fn s2v(&mut self, header: &[u8], value: &[u8]) -> Block {
+    fn s2v(&self, header: &[u8], value: &[u8]) -> Block {
         let mut state = self.start.dbl();
-        Mac::update(&mut self.mac, header);
-        xor(&mut state, &self.mac.finalize_fixed_reset());
+        xor(&mut state, &self.mac.of(header));
         match value.len().checked_sub(TAG_LEN) {
             Some(before) => {
-                Mac::update(&mut self.mac, &value[..before]);
                 xor(&mut state, &value[before..]);
+                self.mac.of_ending(&value[..before], &state)
             }
             None => {
                 state = state.dbl();
                 xor(&mut state, value);
                 state[value.len()] ^= 0x80;
+                self.mac.of(&state)
             }
         }
-        Mac::update(&mut self.mac, &state);
-        self.mac.finalize_fixed_reset()
     }
 
     /// Encrypts or decrypts `bytes` with the counter started from `tag`.
@@ -114,6 +113,114 @@ impl Siv {
         tag[12] &= 0x7f;
         CtrCore::<&Aes256, Ctr128BE>::inner_iv_init(&self.cipher, &tag)
             .apply_keystream_partial(bytes.into());
+    }
+}
+
+/// CMAC (RFC 4493) under one key, with the two blocks its last step
+/// needs worked out when it is made. The `cmac` crate encrypts a block
+/// of zeros for them inside every tag, and S2V takes two tags a value.
+struct Mac {
+    cipher: Aes256,
+    /// Added to a last block that is whole.
+    whole: Block,
+    /// Added to a last block that was filled out.
+    filled: Block,
+}
+
+impl Mac {
+    fn new(cipher: Aes256) -> Self {
+        let mut zeros = Block::default();
+        cipher.encrypt_block(&mut zeros);
+        let whole = zeros.dbl();
+        let filled = whole.dbl();
+        Self {
+            cipher,
+            whole,
+            filled,
+        }
+    }
+
+    /// The tag of `message`.
+    fn of(&self, message: &[u8]) -> Block {
+        let mut state = Block::default();
+        // The last block is treated differently, and a message that
+        // ends on a block's edge has that whole block for its last.
+        let before = message.len().saturating_sub(1) / TAG_LEN * TAG_LEN;
+        self.take_blocks(&mut state, &message[..before]);
+        self.end(state, &message[before..])
+    }
+
+    /// The tag of `first` followed by the block `last`.
+    fn of_ending(&self, first: &[u8], last: &Block) -> Block {
+        let mut state = Block::default();
+        let whole = first.len() / TAG_LEN * TAG_LEN;
+        self.take_blocks(&mut state, &first[..whole]);
+        let rest = &first[whole..];
+        if rest.is_empty() {
+            return self.end(state, last);
+        }
+        // What is left of `first` and the start of `last` make a
+        // block; the end of `last` is the last one, and not whole.
+        let mut joined = [0; 2 * TAG_LEN];
+        joined[..rest.len()].copy_from_slice(rest);
+        joined[rest.len()..rest.len() + TAG_LEN].copy_from_slice(last);
+        self.take_blocks(&mut state, &joined[..TAG_LEN]);
+        self.end(state, &joined[TAG_LEN..TAG_LEN + rest.len()])
+    }
+
+    /// Takes in `blocks`, whole ones, none of them the message's last.
+    fn take_blocks(&self, state: &mut Block, blocks: &[u8]) {
+        /// Every block in one call of the cipher, which sets itself up
+        /// for each call: a long value has hundreds.
+        struct Chain<'a> {
+            state: &'a mut Block,
+            blocks: &'a [[u8; TAG_LEN]],
+        }
+
+        impl BlockSizeUser for Chain<'_> {
+            type BlockSize = U16;
+        }
+
+        impl BlockCipherEncClosure for Chain<'_> {
+            #[inline(always)]
+            fn call<B: BlockCipherEncBackend<BlockSize = U16>>(self, backend: &B) {
+                // Each block waits for the one before it, so the state
+                // is kept where it need not be written and read back
+                // between them.
+                let mut state = *self.state;
+                for block in self.blocks {
+                    xor_block(&mut state, block);
+                    backend.encrypt_block((&mut state).into());
+                }
+                *self.state = state;
+            }
+        }
+
+        let blocks = blocks.as_chunks::<TAG_LEN>().0;
+        if !blocks.is_empty() {
+            self.cipher.encrypt_with_backend(Chain { state, blocks });
+        }
+    }
+
+    /// Takes in the message's last block, of `TAG_LEN` bytes at most.
+    fn end(&self, mut state: Block, last: &[u8]) -> Block {
+        xor(&mut state, last);
+        if last.len() == TAG_LEN {
+            xor(&mut state, &self.whole);
+        } else {
+            state[last.len()] ^= 0x80;
+            xor(&mut state, &self.filled);
+        }
+        self.cipher.encrypt_block(&mut state);
+        state
+    }
+}
+
+/// As `xor`, for a whole block: a length known when compiled is one
+/// instruction, and a long value has hundreds of these.
+fn xor_block(state: &mut Block, block: &[u8; TAG_LEN]) {
+    for at in 0..TAG_LEN {
+        state[at] ^= block[at];
     }
 }
 
