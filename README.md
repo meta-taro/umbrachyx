@@ -34,8 +34,13 @@ writes through, writes sent 64 at a time about 7.4 times fewer, and
 keeping history costs far more memory (about 655 bytes a write against
 16). A table declared to keep no history is the kind of table Valkey
 is: with reads in the load it does 1.6 to 2.0 times what Valkey does,
-and with writes alone it is behind from 64 clients up, or on every row
-when it answers before the disk as Valkey's default does. All of these
+and with writes alone version 0.2.0 is behind from 64 clients up, or on
+every row when it answers before the disk as Valkey's default does. On
+the development branch that last kind of table has since passed
+Valkey's default from one client, sent many at a time and with reads in
+the load, and is level or behind from 8 to 256 clients where the client
+runs on the server's own machine ([below](#since-020-on-the-development-branch)).
+All of these
 are in [the same tables](#numbers-so-far) as the rows where Umbrachyx is
 ahead, measured on AWS and Google Cloud against Valkey, PostgreSQL and
 Dolt, with the raw output published.
@@ -177,8 +182,18 @@ $ umbrachyx history agent/support player/42/gems
   trials: a replica far behind can
   still be stopped for good by erasures it missed (16 MiB or more
   between a value and its erasure, or an erased subject written again
-  next to one erased for good), and
-  nothing is measured on two machines yet. Started with
+  next to one erased for good). Measured once on separate machines (a
+  primary and one, two and four replicas on `m6id.xlarge`, a client
+  with 8 virtual CPUs,
+  [`bench/results/2026-11-26-aws-replicated/`](bench/results/2026-11-26-aws-replicated/)):
+  the replicas answered 247,961, 452,243 and 657,152 reads a second
+  (Valkey's 192,576, 367,354 and 641,189), and while eight clients
+  wrote, 217,431, 417,112 and 634,102 (Valkey's 88,425, 180,869 and
+  356,469); a replica had a write 0.14 to 0.15 ms after it was answered
+  at the median, as Valkey's had. Writes from many clients are where it
+  loses: from 256, 38,849 to 53,385 a second against Valkey's 129,129
+  to 136,937, and with a replica's disk waited for 34,903 to 37,424
+  against 69,114 to 72,060. Started with
   `--wait-for-replica <seconds>`, the first server answers a write only
   once a replica holds it; killed in the middle of writes, every write
   it acknowledged was on the replica (100 rounds, 72,964 writes, both
@@ -333,16 +348,57 @@ table above again, for the price of the history.
 | 80% reads | 114,288 | **149,576** | 77,656 | **170,350** | 103,999 |
 | 50% reads | 67,301 | **124,003** | 72,454 | **156,246** | 100,182 |
 
-Writes alone, a plain table is ahead of Valkey from one and eight
-clients, 5% behind from 64 and 256, and 14% behind sent 64 at a time; a
-plain-async table is behind Valkey's `everysec` on every row, by 10 to
-32%. A write to it crosses two threads before it is answered, and
+Writes alone, in version 0.2.0, a plain table is ahead of Valkey from
+one and eight clients, 5% behind from 64 and 256, and 14% behind sent 64
+at a time; a plain-async table is behind Valkey's `everysec` on every
+row, by 10 to 32%. A write to it crosses two threads before it is answered, and
 Valkey's crosses none. With reads mixed in it is the other way round: a plain table does 1.7 to 2.0
 times what Valkey does with `always`, a plain-async table 1.6 times
 what it does with `everysec`, and a table that keeps its history is
 ahead of `always` too until half the operations are writes (7% fewer
 there). The mixed rows are sent by one program for both servers
 (`bench/mixed.sh`), one command at a time from each of 50 clients.
+
+### Since 0.2.0, on the development branch
+
+Not in a released version, and not a release run: one `m6id.xlarge` of
+the same kind on 2026-11-26, commit `eea53bd`, three runs, the median in
+each cell, without the second machine a release is also measured on
+([`bench/results/2026-11-26-aws-m6id.xlarge-speed/`](bench/results/2026-11-26-aws-m6id.xlarge-speed/)).
+A write to a plain-async table no longer crosses two threads: the
+thread that reads it holds it.
+
+| Plain-async against Valkey `everysec`, a second | Client on the server's machine: Umbrachyx | Valkey | Client on a machine of its own: Umbrachyx | Valkey |
+|---|---|---|---|---|
+| Writes, one client | **58,309** | 33,956 | **17,470** | 15,642 |
+| Writes, 8 clients | 156,986 | 153,257 | **101,771** | 83,752 |
+| Writes, 64 clients | 148,368 | **162,999** | **257,931** | 156,801 |
+| Writes, 256 clients | 133,422 | 127,632 | **249,813** | 159,859 |
+| Writes, 50 clients sending 64 at a time | **957,396** | 703,977 | **912,617** | 694,203 |
+| 95% reads, 50 clients | **185,207** | 108,151 | | |
+| 50% reads, 50 clients | **172,265** | 102,668 | | |
+
+- **Ahead in every file of that run:** one client (1.7 times), writes
+  sent 64 at a time (1.4 times), reads and writes mixed (1.7 times), and
+  every row once the client has a machine of its own (8 virtual CPUs,
+  four threads from 64 clients up): there, from 64 clients, Valkey's one thread gives
+  156,801 writes a second and two serving threads give 257,931.
+- **Not settled, with the client on the server's four virtual CPUs:**
+  the rows from 8, 64 and 256 clients sending one write at a time. The
+  table has what the release scripts gave: 9% behind from 64, level from
+  8 and 256. Measured straight after the server started, the same build
+  gave less and lost all three to Valkey measured the same way (117,018
+  against 140,924 from 8 clients, 139,639 and 142,187 against 147,080
+  and 148,331 from 64, 123,865 against 145,356 from 256). Why the two ways differ is not
+  known.
+- **Changed since that run and not yet measured on this machine:** a
+  write no longer waits while the writes before it are synced, which on
+  a CI runner took the slowest write from 64 clients from 94–97 ms to
+  3.0–4.3 in three rounds of four and gave a quarter more writes sent 64
+  at a time
+  ([`bench/results/2026-11-26-puts-through-a-sync/`](bench/results/2026-11-26-puts-through-a-sync/)).
+- The tables that keep their history, and plain tables, did not move:
+  that run gave the same picture for them as the table above.
 
 Starting again after five million writes takes 57.5 s when the keys
 keep their history and 3.3 s when they are in a plain table: the log
