@@ -169,7 +169,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
                     settled.insert(written.key.clone());
                     started.insert(written.key.clone(), Some(written.cell.clone()));
                 } else {
-                    started.insert(written.key.clone(), written.replaced.clone());
+                    started.insert(written.key.clone(), written.replaced_cell().cloned());
                 }
             }
             next = info.parent;
@@ -210,7 +210,7 @@ fn written_changes(written: &[Written]) -> Vec<ValueChange> {
     written
         .iter()
         .filter_map(|written| {
-            let before = value_of(written.replaced.as_ref());
+            let before = value_of(written.replaced_cell());
             let after = decode_cell(&written.cell).value;
             (before != after).then(|| ValueChange {
                 key: written.key.clone(),

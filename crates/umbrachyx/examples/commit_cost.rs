@@ -6,7 +6,11 @@
 //! server writes what many clients sent together: a group's cells go into
 //! the tree once.
 //!
-//! `cargo run --release --example commit_cost [-- <keys> <commits> [plain|sealed [group]]]`
+//! With a number of cells that may wait, the cells commits write enter
+//! the tree together once more than that many wait, as a server's do
+//! while it has writes queued; none, and they enter it after each group.
+//!
+//! `cargo run --release --example commit_cost [-- <keys> <commits> [plain|sealed [group [waiting]]]]`
 
 use std::io;
 use std::time::Instant;
@@ -78,6 +82,7 @@ fn main() {
     let commits: usize = args.next().and_then(|a| a.parse().ok()).unwrap_or(100_000);
     let plain = args.next().as_deref() == Some("plain");
     let group: usize = args.next().and_then(|a| a.parse().ok()).unwrap_or(1);
+    let waiting: usize = args.next().and_then(|a| a.parse().ok()).unwrap_or(0);
     let mut store = if plain {
         Store::open(Memory::default(), SystemClock).expect("opens")
     } else {
@@ -91,10 +96,18 @@ fn main() {
     };
     store.create_branch("bench", MAIN_BRANCH).expect("branches");
     for chunk in (0..keys).collect::<Vec<_>>().chunks(1_000) {
-        store
-            .commit("bench", chunk.iter().map(|&n| set(n)).collect(), by())
-            .expect("fills");
+        // A commit a key, as a server's clients fill it.
+        let requests = chunk
+            .iter()
+            .map(|&n| CommitRequest {
+                branch: "bench".to_owned(),
+                edits: vec![set(n)],
+                provenance: by(),
+            })
+            .collect();
+        store.commit_all(requests).expect("fills");
     }
+    store.let_cells_wait(waiting);
     let mut x = 0x9E37_79B9_7F4A_7C15_u64;
     let started = Instant::now();
     let mut next = || {
@@ -117,6 +130,7 @@ fn main() {
             .collect();
         store.commit_all(requests).expect("commits");
     }
+    store.settle();
     let per = started.elapsed().as_nanos() / commits as u128;
     let started = Instant::now();
     for _ in 0..commits {
@@ -124,7 +138,7 @@ fn main() {
     }
     let view = started.elapsed().as_nanos() / commits as u128;
     println!(
-        "keys={keys} sealed={} group={group} commit_ns={per} view_ns={view}",
+        "keys={keys} sealed={} group={group} waiting={waiting} commit_ns={per} view_ns={view}",
         !plain
     );
 }

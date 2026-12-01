@@ -22,6 +22,11 @@
 //! A commit sent and never waited for is written by the next writer, the
 //! next question, or the stop.
 //!
+//! One thread is kept, and not for writing: it puts the cells commits
+//! wrote into the trees, many at a time, while the writers go on (see
+//! `tree`). A decision has every cell put in first; a question reads
+//! them where they are.
+//!
 //! Puts to plain-async tables are the one exception to "answered once
 //! durable": a group made only of them is applied and answered without a
 //! sync, and the store holds them until the next record it writes, a call
@@ -30,7 +35,7 @@
 
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use super::backup::Origin;
@@ -38,14 +43,17 @@ use super::follow::{Feed, Follower};
 use super::replicas::Replicas;
 use super::unsynced::Aside;
 use super::{
-    Clock, CommitId, CommitRequest, Inspect, Provenance, Request, Review, Store, StoreError, View,
+    Clock, CommitId, CommitRequest, Entered, Entering, Inspect, Provenance, Request, Review, Store,
+    StoreError, View,
 };
 use crate::log::record::{commit_len, edits_len};
 use crate::log::{Edit, LogError, Storage};
 
 mod copies;
+mod tree;
 mod turns;
 
+use tree::{CELLS_THAT_MAY_WAIT, TreeHand};
 use turns::{Job, Looked, Slot, Turns, lock};
 
 type Answer = Result<CommitId, StoreError>;
@@ -157,6 +165,8 @@ struct Core<S: Storage, C: Clock> {
     aside: Mutex<Option<Aside>>,
     /// Whether `aside` holds one, so that asking costs no lock.
     is_aside_open: AtomicBool,
+    /// The thread that puts cells into the trees, if there is one.
+    tree: OnceLock<TreeHand>,
 }
 
 impl<S: Storage, C: Clock> Core<S, C> {
@@ -175,7 +185,9 @@ impl<S: Storage, C: Clock> Core<S, C> {
             return;
         };
         let before = held.log_records();
-        let answers = write_group(held, group, &self.published);
+        let answers = write_group(held, group, &self.published, |store| {
+            self.tend_the_tree(store);
+        });
         self.note_unsynced(held);
         let after = held.log_records();
         // Not held while waiting: answering a replica reads the store.
@@ -197,6 +209,30 @@ impl<S: Storage, C: Clock> Core<S, C> {
             Some(replicas) => self.turns.lend_while(|| replicas.wait_for(records)),
             None => true,
         }
+    }
+
+    /// Has the cells the last writes left beside the trees put in, by
+    /// the thread kept for it or here. Readers find them either way.
+    fn tend_the_tree(&self, store: &mut Store<S, C>) {
+        if let Some(tree) = self.tree.get() {
+            tree.tend(store, !self.turns.has_queued());
+        }
+    }
+
+    /// Takes in a tree the thread for it made, has readers read it, and
+    /// returns the cells that waited meanwhile, for the thread to put in
+    /// next.
+    fn take_in_entered(&self, entered: Entered) -> Option<Entering> {
+        let mut held = lock(&self.store);
+        let store = held.as_mut()?;
+        let let_go = store.take_in_entered(entered);
+        let next = self.tree.get()?.next(store, !self.turns.has_queued());
+        self.publish(store);
+        drop(held);
+        // Dropped with the store let go: it may take as long as the
+        // tree took to make.
+        drop(let_go);
+        next
     }
 
     /// Writes everything queued. The caller holds the turn.
@@ -374,7 +410,10 @@ impl<S: Storage, C: Clock> Core<S, C> {
         // If the log refuses them, it refuses every write from then on:
         // whoever takes the store finds that out from the store itself.
         let _ = self.sync_puts(false);
-        lock(&self.store).take()
+        let mut store = lock(&self.store).take()?;
+        // Whoever takes it has no thread to put cells into its trees.
+        store.let_cells_wait(0);
+        Some(store)
     }
 }
 
@@ -409,6 +448,10 @@ where
     }
 
     fn look(&self, question: Question<'_>) -> bool {
+        // Cells may be beside the trees: the store reads them where
+        // they are, and a question that needs a whole tree has them put
+        // into a copy of it. Putting them in for every question would
+        // hold up the writers for a key's history, which needs none.
         match lock(&self.store).as_ref() {
             Some(store) => {
                 question(store);
@@ -426,7 +469,10 @@ where
         let mut store = lock(&self.store);
         let held = store.as_mut().ok_or(StoreError::Stopped)?;
         let before = held.log_records();
+        // A merge reads whole trees, more than once.
+        held.settle();
         decision(held);
+        self.tend_the_tree(held);
         // An approval moves main; readers see it from here on.
         self.publish(held);
         self.note_unsynced(held);
@@ -484,6 +530,7 @@ where
                 if store.log_records() != before {
                     self.publish(store);
                     self.note_records(store);
+                    self.tend_the_tree(store);
                 }
                 true
             }
@@ -571,6 +618,19 @@ where
         Self::with(store, true, None)
     }
 
+    /// Starts the thread that puts cells into the trees, and lets the
+    /// store's cells wait for it. If there cannot be one more thread the
+    /// store goes on putting each record's cells in itself.
+    fn with_a_thread_for_the_trees(self) -> Self {
+        if let Some(hand) = TreeHand::start(Arc::downgrade(&self.core)) {
+            let _ = self.core.tree.set(hand);
+            if let Some(store) = lock(&self.core.store).as_mut() {
+                store.let_cells_wait(CELLS_THAT_MAY_WAIT);
+            }
+        }
+        self
+    }
+
     fn with(store: Store<S, C>, is_following: bool, replicas: Option<Replicas>) -> Self {
         let published = Arc::new(RwLock::new(Arc::new(store.view())));
         let records = store.log_records();
@@ -594,8 +654,10 @@ where
                 held_early: AtomicU64::new(0),
                 aside: Mutex::new(None),
                 is_aside_open: AtomicBool::new(false),
+                tree: OnceLock::new(),
             }),
         }
+        .with_a_thread_for_the_trees()
     }
 
     pub fn writer(&self) -> Writer {
@@ -903,10 +965,13 @@ impl Reader {
     }
 }
 
+/// Writes a group and publishes the view after it. `tend` is given the
+/// store in between: what it does to the trees is in that view.
 fn write_group<S: Storage, C: Clock>(
     store: &mut Store<S, C>,
     group: Vec<Job>,
     published: &Published,
+    tend: impl FnOnce(&mut Store<S, C>),
 ) -> Vec<(Arc<Slot>, Answer)> {
     let (requests, slots): (Vec<_>, Vec<_>) = group
         .into_iter()
@@ -914,6 +979,7 @@ fn write_group<S: Storage, C: Clock>(
         .unzip();
     match store.write_requests(requests, true) {
         Ok(answers) => {
+            tend(store);
             // Published before any answer is left: a writer that finds its
             // answer must be able to read its write.
             let view = Arc::new(store.view());

@@ -267,6 +267,11 @@ impl Turns {
         waited
     }
 
+    /// Whether anything is queued.
+    pub(super) fn has_queued(&self) -> bool {
+        !lock(&self.queue).jobs.is_empty()
+    }
+
     /// The jobs at the front of the queue whose payload fits one record,
     /// at least one if there is any.
     pub(super) fn next_group(&self) -> Vec<Job> {

@@ -363,3 +363,95 @@ fn a_question_sent_after_stopping_is_refused() {
     let answer = writer.ask(|store| store.branches().len());
     assert!(matches!(answer, Err(StoreError::Stopped)));
 }
+
+/// A log in memory, synced for nothing: thousands of writes in a moment.
+#[derive(Default)]
+struct Memory(Vec<u8>);
+
+impl Storage for Memory {
+    fn read_all(&mut self) -> io::Result<Vec<u8>> {
+        Ok(self.0.clone())
+    }
+
+    fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.0.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn sync(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn truncate(&mut self, len: u64) -> io::Result<()> {
+        self.0.truncate(len as usize);
+        Ok(())
+    }
+}
+
+const BUSY_KEYS: usize = 3_000;
+const BUSY_ROUNDS: usize = 12;
+
+fn busy_key(n: usize) -> String {
+    format!("busy/{n:05}")
+}
+
+/// Under many writes at once the cells written wait beside the tree and a
+/// thread puts them in, more than eight thousand at a time. Nothing a
+/// client reads may tell: a write is read back the moment it is answered,
+/// the keys are listed whole, and each key's history is every write to it.
+#[test]
+fn writes_by_the_thousand_read_back_while_their_cells_enter_the_tree() {
+    let store = Store::open(Memory::default(), SystemClock).expect("opens");
+    let committer = Committer::start(store);
+    let writer = committer.writer();
+    let reader = committer.reader();
+
+    for round in 0..BUSY_ROUNDS {
+        let value = round.to_string();
+        let sent: Vec<_> = (0..BUSY_KEYS)
+            .map(|n| {
+                writer.send(
+                    MAIN_BRANCH,
+                    set(&busy_key(n), value.as_bytes()),
+                    by("busy".to_owned()),
+                )
+            })
+            .collect();
+        for (n, commit) in sent.into_iter().enumerate() {
+            commit.wait().expect("commits");
+            if n % 97 == 0 {
+                let key = busy_key(n);
+                assert_eq!(
+                    reader.view().get(MAIN_BRANCH, key.as_bytes()),
+                    bytes(value.as_bytes()),
+                    "{key} in round {round}"
+                );
+            }
+        }
+        let (listed, has_more) = reader.view().keys(MAIN_BRANCH, 0, BUSY_KEYS + 1);
+        assert_eq!(listed.len(), BUSY_KEYS, "round {round}");
+        assert!(!has_more);
+    }
+
+    let last = (BUSY_ROUNDS - 1).to_string();
+    for n in (0..BUSY_KEYS).step_by(131) {
+        let key = busy_key(n);
+        let history = writer
+            .ask(|store| store.history(MAIN_BRANCH, key.as_bytes(), usize::MAX))
+            .expect("answered");
+        let values: Vec<_> = history.into_iter().map(|cell| cell.value).collect();
+        let written: Vec<_> = (0..BUSY_ROUNDS)
+            .rev()
+            .map(|round| bytes(round.to_string().as_bytes()))
+            .collect();
+        assert_eq!(values, written, "{key}");
+    }
+    let store = committer.stop();
+    assert_eq!(store.cells_waiting(), 0);
+    assert!(!store.has_cells_entering());
+    assert_eq!(store.entries(MAIN_BRANCH).len(), BUSY_KEYS);
+    assert_eq!(
+        store.get(MAIN_BRANCH, busy_key(7).as_bytes()),
+        bytes(last.as_bytes())
+    );
+}

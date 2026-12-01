@@ -68,6 +68,11 @@ impl Hamt {
     }
 
     pub fn get(&self, key: &[u8]) -> Option<&Bytes> {
+        // Asked of an empty map for every read of a table that keeps
+        // its history: answered before the key is hashed.
+        if self.len == 0 {
+            return None;
+        }
         let hash = key_hash(key);
         let mut node = &*self.root;
         let mut depth = 0;

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Writes to a table that keeps its history, sent many at a time, are
+  about twice as fast on a small machine.** The cells commits write
+  now wait beside the tree and enter it together, put in by a thread
+  kept for that, where each group of writes paid for its own walk down
+  the tree and its own copies of it. A write is read back the moment
+  it is answered, as before. In a Linux container with 2 processors,
+  `SET`s sent 64 at a time from 50 clients went from 189,197–191,205 a
+  second to 402,577–407,000, and from 256 clients one at a time from
+  113,186–113,636 to 127,389–134,680. It costs 32 bytes a write (755
+  held where 723 were), 2 to 9% of `GET`s sent 16 at a time after many
+  small writes, and a `SCAN` asked for while writes pour in takes 4 to
+  17 ms where it took 1 to 3
+  (`bench/results/2026-12-01-cells-enter-the-tree-together/`).
 - **Sealing and opening a short value take about a fifth less.** Two of
   the eight block encryptions a 32-byte value cost depended only on
   its key and were made for every value; they are made once a key now.

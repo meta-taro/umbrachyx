@@ -1,0 +1,5 @@
+# before (0750e61), cargo run --release -p umbrachyx --example memory_cost
+keys=1000000 sealed=true filled_bytes_per_key=314 bytes_per_commit=723 cells_kept=+200000
+# after, twice
+keys=1000000 sealed=true filled_bytes_per_key=346 bytes_per_commit=755 cells_kept=+200000
+keys=1000000 sealed=true filled_bytes_per_key=346 bytes_per_commit=755 cells_kept=+200000

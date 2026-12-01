@@ -97,9 +97,10 @@ impl<S: Storage, C: Clock> Store<S, C> {
         let Some(head) = self.branches.get(branch) else {
             return Vec::new();
         };
+        let tree = head.tree();
         let entries = match after {
-            Some(after) => head.state.iter_after(after),
-            None => head.state.iter(),
+            Some(after) => tree.iter_after(after),
+            None => tree.iter(),
         };
         entries
             .map(|(key, bytes)| (key, decode_cell(bytes)))
@@ -124,8 +125,8 @@ impl<S: Storage, C: Clock> Store<S, C> {
             cell = self
                 .commits
                 .get(&current.changed_by)
-                .and_then(|commit| commit.written(key)?.replaced.as_ref())
-                .map(|bytes| decode_cell(bytes));
+                .and_then(|commit| self.replaced(commit, commit.written(key)?))
+                .map(|bytes| decode_cell(&bytes));
             history.push(self.revealed(key, current));
         }
         history

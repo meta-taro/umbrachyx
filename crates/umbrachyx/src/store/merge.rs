@@ -10,6 +10,7 @@
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 
+use super::head::Head;
 use super::{Clock, CommitId, CommitInfo, Provenance, Storage, Store, StoreError, decode_cell};
 use crate::log::Edit;
 use crate::tree::{Bytes, Change, Tree};
@@ -105,7 +106,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
         if let Some(info) = to.and_then(|to| self.commits.get(to))
             && from.is_some_and(|from| info.parent == Some(*from))
         {
-            return Ok(written_changes(info));
+            return Ok(self.written_changes(info));
         }
         if let (Some(from), Some(to)) = (from, to) {
             if let Some(changes) = self.line_changes(from, to) {
@@ -118,6 +119,26 @@ impl<S: Storage, C: Clock> Store<S, C> {
         Ok(value_changes(&self.state_at(from)?, &self.state_at(to)?))
     }
 
+    /// What one commit changed, from its cells and the cells they replaced:
+    /// the same as the diff of its parent's tree and its own.
+    fn written_changes(&self, info: &CommitInfo) -> Vec<ValueChange> {
+        info.written
+            .iter()
+            .filter_map(|written| {
+                let before = self
+                    .replaced(info, written)
+                    .and_then(|cell| decode_cell(&cell).value);
+                let after = decode_cell(&written.cell).value;
+                (before != after).then(|| ValueChange {
+                    key: written.key.clone(),
+                    before,
+                    after,
+                    erased: false,
+                })
+            })
+            .collect()
+    }
+
     /// What changed from `from` to `to` when `from` is before `to` along
     /// its first parents: read from the cells written in between, at the
     /// cost of those commits and no tree.
@@ -126,12 +147,12 @@ impl<S: Storage, C: Clock> Store<S, C> {
         let between = end.depth.checked_sub(start.depth)?;
         // Newest first: a key's first cell seen is how it ended, and the
         // last cell seen replaced how it started.
-        let mut ends: BTreeMap<&Bytes, (Option<&Bytes>, &Bytes)> = BTreeMap::new();
+        let mut ends: BTreeMap<&Bytes, (Option<Bytes>, &Bytes)> = BTreeMap::new();
         let mut info = end;
         for _ in 0..between {
             for written in &info.written {
                 ends.entry(&written.key).or_insert((None, &written.cell)).0 =
-                    written.replaced.as_ref();
+                    self.replaced(info, written);
             }
             info = self.commits.get(&info.parent?)?;
         }
@@ -141,7 +162,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
         Some(
             ends.into_iter()
                 .filter_map(|(key, (before, after))| {
-                    let before = before.and_then(|cell| decode_cell(cell).value);
+                    let before = before.and_then(|cell| decode_cell(&cell).value);
                     let after = decode_cell(after).value;
                     (before != after).then(|| ValueChange {
                         key: key.clone(),
@@ -206,7 +227,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
         // What `into` did to a key since the base is read off its head: it
         // changed the key if the value there is no longer the base's. So a
         // merge costs what `from` changed, however far `into` has moved.
-        let ours_now = &self.branches[into].state;
+        let ours_now = &self.branches[into];
         let (mut edits, mut conflicts) = self.merge_latest(into, from);
         for change in self.changes(base.as_ref(), Some(&theirs))? {
             let ours = live_value(ours_now, &change.key);
@@ -248,7 +269,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
         if !is_on_branch {
             return Err(StoreError::NotOnBranch(*commit));
         }
-        let current = &self.branches[branch].state;
+        let current = &self.branches[branch];
         let mut edits = Vec::new();
         let mut conflicts = Vec::new();
         for change in self.changes(parent.as_ref(), Some(commit))? {
@@ -359,29 +380,8 @@ fn reversed(change: ValueChange) -> ValueChange {
     }
 }
 
-/// What one commit changed, from its cells and the cells they replaced:
-/// the same as the diff of its parent's tree and its own.
-fn written_changes(info: &CommitInfo) -> Vec<ValueChange> {
-    info.written
-        .iter()
-        .filter_map(|written| {
-            let before = written
-                .replaced
-                .as_ref()
-                .and_then(|cell| decode_cell(cell).value);
-            let after = decode_cell(&written.cell).value;
-            (before != after).then(|| ValueChange {
-                key: written.key.clone(),
-                before,
-                after,
-                erased: false,
-            })
-        })
-        .collect()
-}
-
-fn live_value(state: &Tree, key: &[u8]) -> Option<Bytes> {
-    decode_cell(state.get(key)?).value
+fn live_value(head: &Head, key: &[u8]) -> Option<Bytes> {
+    decode_cell(head.held(key)?).value
 }
 
 pub(super) fn edit_to(key: &Bytes, value: Option<&Bytes>) -> Edit {

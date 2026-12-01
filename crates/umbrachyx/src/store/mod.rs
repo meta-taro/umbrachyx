@@ -5,8 +5,9 @@
 //! is it applied. Opening the store replays the log, so nothing the store
 //! holds can be missing from the log.
 //!
-//! Every commit keeps the cells it wrote and the cells they replaced, and
-//! no tree: only the head of each branch has one. The tree of any other
+//! Every commit keeps the cells it wrote and which cells they replaced,
+//! and no tree: only the head of each branch has one, and the cells
+//! written last wait beside it to enter it together (see `head`). The tree of any other
 //! commit is made when asked for, from the head of its branch by putting
 //! back what was written since, or from nothing by replaying what was
 //! written before, whichever is nearer. A tree kept per commit, or one
@@ -15,9 +16,10 @@
 //! is a name for a commit, and making one copies nothing.
 //!
 //! Each value in the tree is a cell: the value, or a mark that it was
-//! removed, and the commit that last changed it. That commit kept the cell
-//! it replaced, which gives the change before, so the history of a key
-//! costs the number of times it changed, not the number of commits.
+//! removed, and the commit that last changed it. That commit kept which
+//! commit wrote the cell it replaced, and that one holds the cell, which
+//! gives the change before, so the history of a key costs the number of
+//! times it changed, not the number of commits.
 //!
 //! A table declared `Latest` is held apart, in a HAMT of current cells per
 //! branch: no tree, no past on `main`, and only the cells a branch wrote
@@ -30,10 +32,9 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
 
-use crate::hamt::Hamt;
 use crate::keys::{Fingerprint, KeyError, KeyStorage, Keys};
 use crate::log::record::{BATCH_OVERHEAD, commit_len, edits_len};
 use crate::log::{
@@ -46,6 +47,7 @@ pub mod backup;
 mod committer;
 mod export;
 pub mod follow;
+mod head;
 mod inspect;
 mod latest;
 mod merge;
@@ -58,6 +60,8 @@ mod tables;
 mod unsynced;
 mod view;
 
+use head::Head;
+pub use head::{Entered, Entering};
 use seal::{Ring, Sealer};
 use tables::{Refusal, Tables};
 
@@ -66,6 +70,11 @@ pub use committer::{Committer, HeldEarly, Pending, PendingPut, Reader, Writer};
 pub use inspect::{Inspect, Review};
 pub use merge::{Conflict, Merged, Reverted, ValueChange};
 pub use view::View;
+
+/// How many cells wait beside a tree while a log is replayed: the store
+/// answers nobody until it is open, and the cells of many records enter
+/// the tree at the cost of few.
+const CELLS_WAIT_TO_OPEN: usize = 65_536;
 
 /// The branch that holds live data. It exists from the start.
 pub const MAIN_BRANCH: &str = "main";
@@ -215,12 +224,38 @@ pub struct CommitInfo {
     latest_written: Vec<Written>,
 }
 
-/// A cell a commit wrote, and the cell it replaced on its branch.
+/// A cell a commit wrote, and what it replaced on its branch.
 #[derive(Debug, Clone)]
 struct Written {
     key: Bytes,
     cell: Bytes,
-    replaced: Option<Bytes>,
+    /// Not set while the cell waits beside its branch's tree as the
+    /// first of its key there: it replaced whatever the tree holds, and
+    /// that is noted when the cells go in (see `head`).
+    before: OnceLock<Before>,
+}
+
+/// What a cell replaced on its branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Before {
+    /// The key had no cell.
+    Nothing,
+    /// This cell: how a latest-value table's cell is kept, since no
+    /// commit holds the cells of such a table on `main`.
+    Cell(Bytes),
+    /// The cell this commit wrote to the key, which the commit holds.
+    WrittenBy(CommitId),
+}
+
+impl Written {
+    /// The cell this one replaced, where the commit keeps the cell
+    /// itself: in a latest-value table.
+    fn replaced_cell(&self) -> Option<&Bytes> {
+        match self.before.get() {
+            Some(Before::Cell(cell)) => Some(cell),
+            _ => None,
+        }
+    }
 }
 
 impl CommitInfo {
@@ -438,57 +473,6 @@ impl From<LogError> for StoreError {
     }
 }
 
-/// A branch's latest commit, or none yet, and the cells it holds.
-#[derive(Debug, Clone)]
-struct Head {
-    commit: Option<CommitId>,
-    state: Tree,
-    /// The cells of latest-value tables. A removed key is not kept.
-    latest: Hamt,
-    /// Cells written by the commits of a group being applied and not yet
-    /// in `state`: a group's commits go into the tree together, once.
-    /// Empty whenever no record is being applied.
-    pending: BTreeMap<Bytes, Bytes>,
-}
-
-impl Head {
-    /// The cell `key` holds, counting what the group being applied wrote.
-    fn held(&self, key: &[u8]) -> Option<&[u8]> {
-        self.pending
-            .get(key)
-            .map(|cell| &**cell)
-            .or_else(|| self.state.get(key))
-    }
-
-    /// The cell `key` holds, as the commit that wrote it keeps it: the tree
-    /// has the cell's bytes, and the commit that replaces it would
-    /// otherwise keep a second copy of what the first already holds.
-    fn held_shared(
-        &self,
-        key: &[u8],
-        commits: &HashMap<CommitId, Arc<CommitInfo>>,
-    ) -> Option<Bytes> {
-        if let Some(cell) = self.pending.get(key) {
-            return Some(cell.clone());
-        }
-        let cell = self.state.get(key)?;
-        let kept = commits
-            .get(&decode_cell(cell).changed_by)
-            .and_then(|writer| writer.written(key))
-            .map(|written| written.cell.clone());
-        Some(kept.unwrap_or_else(|| cell.into()))
-    }
-
-    /// Puts the group's cells into the tree.
-    fn flush(&mut self) {
-        if self.pending.is_empty() {
-            return;
-        }
-        let cells = std::mem::take(&mut self.pending).into_iter().collect();
-        self.state = self.state.insert_sorted(cells);
-    }
-}
-
 pub struct Store<S: Storage, C: Clock> {
     log: Log<S>,
     clock: C,
@@ -518,6 +502,10 @@ pub struct Store<S: Storage, C: Clock> {
     /// tree, no record of commits. Only a replica does; see
     /// [`Store::open_current_values`].
     current_only: bool,
+    /// How many cells may wait beside a branch's tree once a record is
+    /// applied; see `head`. None, unless whoever holds the store says
+    /// otherwise.
+    cells_wait: usize,
 }
 
 impl<S: Storage, C: Clock> Store<S, C> {
@@ -616,15 +604,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
         let mut store = Self {
             log,
             clock,
-            branches: BTreeMap::from([(
-                MAIN_BRANCH.to_owned(),
-                Head {
-                    commit: None,
-                    state: Tree::empty(),
-                    latest: Hamt::empty(),
-                    pending: BTreeMap::new(),
-                },
-            )]),
+            branches: BTreeMap::from([(MAIN_BRANCH.to_owned(), Head::empty())]),
             commits: HashMap::new(),
             last_time: 0,
             sealer,
@@ -637,6 +617,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
             plain: Arc::new(plain::PlainMap::new()),
             unsynced: unsynced::Unsynced::default(),
             current_only,
+            cells_wait: CELLS_WAIT_TO_OPEN,
         };
         let mut replayed = Vec::new();
         for (before, record) in records.enumerate() {
@@ -655,6 +636,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
                 replayed.push((record, ids));
             }
         }
+        store.let_cells_wait(0);
         // Every value in the log must be sealed under a key the key file
         // holds, or one an erasure in the log destroyed. Neither file
         // was written while the records were applied, so a store that
@@ -1099,7 +1081,10 @@ impl<S: Storage, C: Clock> Store<S, C> {
         View::new(
             self.branches
                 .iter()
-                .map(|(name, head)| (name.clone(), (head.state.clone(), head.latest.clone())))
+                .map(|(name, head)| {
+                    let (tree, beside) = head.parts();
+                    (name.clone(), (tree, head.latest.clone(), beside))
+                })
                 .collect(),
             self.sealer.as_ref().map(Sealer::ring),
             Arc::clone(&self.plain),
@@ -1141,7 +1126,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
         let bytes = if self.is_latest(key) {
             head.latest.get(key).map(|cell| &**cell)
         } else {
-            head.state.get(key)
+            head.held(key)
         };
         bytes.map(decode_cell)
     }
@@ -1189,7 +1174,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
     }
 
     fn head_entries(&self, head: &Head) -> Vec<(Bytes, Bytes)> {
-        let mut entries = self.live_entries(&head.state);
+        let mut entries = self.live_entries(&head.tree());
         if head.latest.is_empty() && self.plain.is_empty() {
             return entries;
         }
@@ -1231,13 +1216,13 @@ impl<S: Storage, C: Clock> Store<S, C> {
         // The key's own chain: each cell names the commit that wrote it,
         // and that commit holds the cell it replaced. The first one
         // written at or before `commit` is the one that stood then.
-        let mut cell = head.state.get(key).map(Bytes::from);
+        let mut cell = head.held(key).map(Bytes::from);
         while let Some(current) = &cell {
-            let writer = self.commits.get(&decode_cell(current).changed_by)?;
+            let writer = self.commits.get(&writer_of(current))?;
             if writer.depth <= at.depth {
                 break;
             }
-            cell = writer.written(key)?.replaced.clone();
+            cell = self.replaced(writer, writer.written(key)?);
         }
         cell
     }
@@ -1262,7 +1247,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
     /// the start.
     fn tree_at(&self, commit: &CommitId) -> Option<Tree> {
         if let Some(head) = self.head_of(commit) {
-            return Some(head.state.clone());
+            return Some(head.tree().into_owned());
         }
         let at = self.commits.get(commit)?;
         let head = self.line_head(at)?;
@@ -1305,14 +1290,15 @@ impl<S: Storage, C: Clock> Store<S, C> {
                 break;
             }
             for written in &info.written {
-                before.insert(written.key.clone(), written.replaced.clone());
+                before.insert(written.key.clone(), self.replaced(info, written));
             }
             next = info.parent;
         }
-        if before.len() >= head.state.len() / REBUILD_SHARE {
-            return rebuilt(&head.state, before);
+        let state = head.tree();
+        if before.len() >= state.len() / REBUILD_SHARE {
+            return rebuilt(&state, before);
         }
-        let mut tree = head.state.clone();
+        let mut tree = state.into_owned();
         let mut put_back = Vec::with_capacity(before.len());
         for (key, cell) in before {
             match cell {
@@ -1410,17 +1396,24 @@ impl<S: Storage, C: Clock> Store<S, C> {
     fn apply(&mut self, record: &Record) -> Result<Vec<CommitId>, StoreError> {
         match record {
             Record::Branch(branch) => {
+                // The new branch starts with a tree that holds every
+                // cell: cells waiting on both would be noted twice.
                 let from = self
                     .branches
-                    .get(&branch.from)
-                    .ok_or_else(|| StoreError::UnknownBranch(branch.from.clone()))?
-                    .clone();
+                    .get_mut(&branch.from)
+                    .ok_or_else(|| StoreError::UnknownBranch(branch.from.clone()))?;
+                from.settle();
+                let from = from.clone();
                 if self.branches.insert(branch.name.clone(), from).is_some() {
                     return Err(StoreError::BranchExists(branch.name.clone()));
                 }
                 Ok(Vec::new())
             }
-            Record::Commit(commit) => Ok(vec![self.apply_commit(commit, false)?]),
+            Record::Commit(commit) => {
+                let id = self.apply_commit(commit)?;
+                self.settle_past_what_may_wait(&commit.branch);
+                Ok(vec![id])
+            }
             Record::Erase(erase) => {
                 self.erasures.push(Erasure {
                     subject: erase.subject.clone(),
@@ -1437,12 +1430,10 @@ impl<S: Storage, C: Clock> Store<S, C> {
             Record::Group(commits) => {
                 let ids = commits
                     .iter()
-                    .map(|commit| self.apply_commit(commit, true))
+                    .map(|commit| self.apply_commit(commit))
                     .collect();
                 for commit in commits {
-                    if let Some(head) = self.branches.get_mut(&commit.branch) {
-                        head.flush();
-                    }
+                    self.settle_past_what_may_wait(&commit.branch);
                 }
                 ids
             }
@@ -1497,10 +1488,9 @@ impl<S: Storage, C: Clock> Store<S, C> {
         }
     }
 
-    /// Applies one commit. With `in_group`, its cells wait in the head's
-    /// `pending` for the caller to flush once the group is applied, unless
-    /// this commit is one that keeps its whole tree.
-    fn apply_commit(&mut self, commit: &Commit, in_group: bool) -> Result<CommitId, StoreError> {
+    /// Applies one commit. Its cells wait beside the tree of its branch
+    /// for the caller to put in.
+    fn apply_commit(&mut self, commit: &Commit) -> Result<CommitId, StoreError> {
         let tables = &self.tables;
         let head = self
             .branches
@@ -1515,17 +1505,15 @@ impl<S: Storage, C: Clock> Store<S, C> {
         let touched: Vec<Bytes> = all_cells.iter().map(|(key, _)| key.clone()).collect();
         let (latest_cells, cells): (Vec<_>, Vec<_>) =
             all_cells.into_iter().partition(|(key, _)| is_latest(key));
-        let commits = &self.commits;
-        let written = written_over(&cells, |key| head.held_shared(key, commits));
+        let written = written_over(&cells, |key| head.before(key));
         let latest_written = if commit.branch == MAIN_BRANCH || current_only {
             Vec::new()
         } else {
-            written_over(&latest_cells, |key| head.latest.get(key).cloned())
+            written_over(&latest_cells, |key| {
+                let replaced = head.latest.get(key).cloned();
+                Some(replaced.map_or(Before::Nothing, Before::Cell))
+            })
         };
-        head.pending.extend(cells);
-        if !in_group {
-            head.flush();
-        }
         let latest = latest_cells
             .into_iter()
             .fold(head.latest.clone(), |latest, (key, cell)| {
@@ -1538,6 +1526,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
         // What follows is the record of the commit, which a store that
         // holds current values only does not keep, or make.
         if current_only {
+            head.wait(cells, None);
             head.commit = Some(id);
             head.latest = latest;
             for key in &touched {
@@ -1565,6 +1554,8 @@ impl<S: Storage, C: Clock> Store<S, C> {
             written,
             latest_written,
         };
+        let info = Arc::new(info);
+        head.wait(cells, Some(&info));
         head.commit = Some(id);
         head.latest = latest;
         for key in &touched {
@@ -1584,9 +1575,98 @@ impl<S: Storage, C: Clock> Store<S, C> {
                 time: commit.time,
             });
         }
-        self.commits.insert(id, Arc::new(info));
+        self.commits.insert(id, info);
         self.last_time = self.last_time.max(commit.time);
         Ok(id)
+    }
+
+    /// Puts the cells beside the tree of `branch` into it, if more wait
+    /// than may.
+    fn settle_past_what_may_wait(&mut self, branch: &str) {
+        if let Some(head) = self.branches.get_mut(branch)
+            && head.waiting_len() > self.cells_wait
+        {
+            head.settle();
+        }
+    }
+
+    /// Lets up to `cells` cells wait beside each branch's tree once a
+    /// record is applied, to enter it together. Every read is the same
+    /// either way; one that needs the whole tree pays for putting the
+    /// cells in unless [`Store::settle`] did first.
+    pub fn let_cells_wait(&mut self, cells: usize) {
+        self.cells_wait = cells;
+        if cells == 0 {
+            self.settle();
+        }
+    }
+
+    /// Puts every cell beside a tree into it.
+    pub fn settle(&mut self) {
+        for head in self.branches.values_mut() {
+            head.settle();
+        }
+    }
+
+    /// How many cells wait beside the trees, not handed over.
+    pub fn cells_waiting(&self) -> usize {
+        self.branches.values().map(Head::waiting_len).sum()
+    }
+
+    /// Whether cells handed over are not in their tree yet.
+    pub fn has_cells_entering(&self) -> bool {
+        self.branches.values().any(Head::has_cells_entering)
+    }
+
+    /// Hands over the cells waiting beside the tree of the branch that
+    /// has most, to be put in by [`Entering::enter`] anywhere and taken
+    /// in with [`Store::take_in_entered`]: the store goes on writing
+    /// meanwhile. `None` if no cell waits, or that branch's last ones
+    /// are not in yet.
+    pub fn hand_cells_over(&mut self) -> Option<Entering> {
+        let (branch, head) = self
+            .branches
+            .iter_mut()
+            .max_by_key(|(_, head)| head.waiting_len())?;
+        head.hand_over(branch)
+    }
+
+    /// Takes in the tree made of cells handed over, unless they have
+    /// entered since by another way. What is given back is what the
+    /// store has no more use for, the tree before or the one brought:
+    /// letting go of a tree can take as long as making it, so it is for
+    /// the caller to drop where that holds nobody up.
+    pub fn take_in_entered(&mut self, entered: Entered) -> Entered {
+        match self.branches.get_mut(entered.branch()) {
+            Some(head) => head.take_in(entered),
+            None => entered,
+        }
+    }
+
+    /// The cell `written` replaced on the branch of `info`, the commit
+    /// that wrote it.
+    fn replaced(&self, info: &CommitInfo, written: &Written) -> Option<Bytes> {
+        match written.before.get() {
+            Some(Before::Nothing) => None,
+            Some(Before::Cell(cell)) => Some(cell.clone()),
+            Some(Before::WrittenBy(id)) => {
+                // Every cell in a tree or beside one was written by a
+                // commit this store keeps, with that key among its
+                // cells: a store that keeps no commits has no tree.
+                let earlier = self
+                    .commits
+                    .get(id)
+                    .and_then(|info| info.written(&written.key));
+                debug_assert!(earlier.is_some(), "a cell names a commit that is not kept");
+                Some(earlier?.cell.clone())
+            }
+            // Its cell is still beside the tree, the first of its key
+            // there: the tree holds what it replaced.
+            None => {
+                let head = self.branches.get(&info.branch)?;
+                head.in_tree(&written.key).map(Bytes::from)
+            }
+        }
     }
 
     /// Sets or removes each key in the map of tables without history, in
@@ -1677,14 +1757,17 @@ fn cells_of(
         .collect()
 }
 
-/// Each cell, with the cell it replaces as `held` finds it.
-fn written_over(cells: &[(Bytes, Bytes)], held: impl Fn(&[u8]) -> Option<Bytes>) -> Vec<Written> {
+/// Each cell, with what it replaces as `before` finds it.
+fn written_over(
+    cells: &[(Bytes, Bytes)],
+    before: impl Fn(&[u8]) -> Option<Before>,
+) -> Vec<Written> {
     cells
         .iter()
         .map(|(key, cell)| Written {
             key: key.clone(),
             cell: cell.clone(),
-            replaced: held(key),
+            before: before(key).map_or_else(OnceLock::new, OnceLock::from),
         })
         .collect()
 }
@@ -1732,6 +1815,13 @@ fn cell_value(bytes: &[u8]) -> Option<&[u8]> {
         Some((&PRESENT, value)) => Some(value),
         _ => None,
     }
+}
+
+/// The commit that wrote a cell.
+fn writer_of(cell: &[u8]) -> CommitId {
+    cell[..COMMIT_ID_LEN]
+        .try_into()
+        .expect("a cell starts with a commit id")
 }
 
 /// Cells are only written by `encode_cell`, so their layout is known.

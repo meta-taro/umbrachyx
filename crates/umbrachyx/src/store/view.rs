@@ -1,9 +1,9 @@
 //! A view: every branch as one moment left it, for reading on other threads
 //! while the store goes on writing.
 //!
-//! Taking one copies each branch's name and the roots of its tree and of
-//! its latest-value map, nothing more: both share their nodes and never
-//! change once built.
+//! Taking one copies each branch's name and the roots of its tree, of the
+//! cells waiting to enter the tree and of its latest-value map, nothing
+//! more: all share their nodes and never change once built.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -17,8 +17,10 @@ use crate::tree::{Bytes, Tree};
 
 #[derive(Debug, Clone)]
 pub struct View {
-    /// Each branch's tree, and the map of its latest-value tables.
-    states: BTreeMap<String, (Tree, Hamt)>,
+    /// Each branch's tree, the map of its latest-value tables, and the
+    /// cells beside the tree, on their way into it, the newest first: a
+    /// key's cell there is newer than the tree's.
+    states: BTreeMap<String, (Tree, Hamt, [Hamt; 2])>,
     /// The store's keys when values are encrypted. Shared, not copied: a
     /// subject erased after the view was taken is unreadable through it too.
     ring: Option<Ring>,
@@ -32,7 +34,7 @@ pub struct View {
 
 impl View {
     pub(super) fn new(
-        states: BTreeMap<String, (Tree, Hamt)>,
+        states: BTreeMap<String, (Tree, Hamt, [Hamt; 2])>,
         ring: Option<Ring>,
         plain: Arc<PlainMap>,
         plain_tables: Arc<HashMap<Vec<u8>, Engine>>,
@@ -89,8 +91,12 @@ impl View {
 
     /// A latest-value map holds only live keys, and no key is in both.
     fn cell(&self, branch: &str, key: &[u8]) -> Option<&[u8]> {
-        let (tree, latest) = self.states.get(branch)?;
-        tree.get(key)
+        let (tree, latest, beside) = self.states.get(branch)?;
+        beside
+            .iter()
+            .find_map(|cells| cells.get(key))
+            .map(|cell| &**cell)
+            .or_else(|| tree.get(key))
             .or_else(|| latest.get(key).map(|cell| &**cell))
     }
 
@@ -104,12 +110,16 @@ impl View {
     /// are passed over but counted, so the same `skip` names the same
     /// place as long as no key is added or removed before it. Finding
     /// that place reads the tree's and the latest-value entries before it.
+    ///
+    /// Cells still beside the tree are sorted and read in step with it,
+    /// at the cost of as many cells as wait: none or a few on a server
+    /// at rest, thousands while it is written to without pause.
     pub fn keys(&self, branch: &str, skip: usize, count: usize) -> (Vec<Bytes>, bool) {
-        let Some((tree, latest)) = self.states.get(branch) else {
+        let Some((tree, latest, [newer, older])) = self.states.get(branch) else {
             return (Vec::new(), false);
         };
         let latest = latest.iter().map(|(key, cell)| (key, &**cell));
-        let mut entries = tree.iter().chain(latest);
+        let mut entries = with_cells_beside(tree, [newer, older]).chain(latest);
         let passed = entries.by_ref().take(skip).count();
         let mut read = 0;
         let mut keys: Vec<Bytes> = entries
@@ -156,4 +166,35 @@ impl View {
         };
         reveal(self.ring.as_ref(), key, value)
     }
+}
+
+/// The entries of `tree` in key order with the cells beside it in their
+/// places; `beside` has the newest first, and a cell beside the tree
+/// stands for the tree's cell of the same key.
+fn with_cells_beside<'a>(
+    tree: &'a Tree,
+    beside: [&'a Hamt; 2],
+) -> impl Iterator<Item = (&'a Bytes, &'a [u8])> {
+    let [newer, older] = beside;
+    let mut cells: BTreeMap<&Bytes, &[u8]> = BTreeMap::new();
+    for (key, cell) in older.iter().chain(newer.iter()) {
+        cells.insert(key, cell);
+    }
+    let mut tree = tree.iter().peekable();
+    let mut cells = cells.into_iter().peekable();
+    std::iter::from_fn(move || {
+        let from_tree = match (tree.peek(), cells.peek()) {
+            (Some((in_tree, _)), Some((beside, _))) => match in_tree.cmp(beside) {
+                std::cmp::Ordering::Less => true,
+                std::cmp::Ordering::Greater => false,
+                std::cmp::Ordering::Equal => {
+                    tree.next();
+                    false
+                }
+            },
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        if from_tree { tree.next() } else { cells.next() }
+    })
 }
