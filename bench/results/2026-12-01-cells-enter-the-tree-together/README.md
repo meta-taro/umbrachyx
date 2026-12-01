@@ -28,6 +28,7 @@ tree together"). Measured before and after, in turn.
 | `gets-after-writes.txt` | `gets-after-writes.sh`: `GET`s sent 16 at a time from 50 clients, twice, after the writes `ab.sh` makes first, and twice more after the server is restarted on the same log. `after-no-thread` is the change built so that whoever writes puts every cell in itself |
 | `commits-without-the-thread.txt` | `commit_cost 1000000 1048576 sealed <group> [0]`: a commit in the process with no disk and no thread, cells put in after every record, as the library and the command line do. Both sides filled a commit a key |
 | `laptop-memory.txt` | `--example memory_cost`: bytes held per key written once and per commit that overwrites one |
+| `ci-runner-ab.csv` | `bench/ab.sh before after 4` on the runner (AMD EPYC 7763), of the change as it is: four rounds |
 | `ci-runner-trial-commits.txt` | A first trial, before the change was built: cells kept in a map and put into the tree once `enter_together` of them waited, on the writing thread, with no reader looking beside the tree. `0` is the code before. AMD EPYC 7763 |
 | `ci-runner-ab-writer-puts-in-up-to-64.csv` | `bench/ab.sh before after 4` on the runner (AMD EPYC 7763), of the change as first built: with nothing queued, whoever wrote put in up to 64 cells itself. Writes from 64 clients lost a tenth there |
 | `ci-runner-thresholds.csv` | `ci-runner-thresholds.sh` on the runner (AMD EPYC 9V45): the code before, that first build (`new`), and the same with the writer putting in up to 1,024 cells, none, or all of them, three rounds. The last column is the longest wait. A side's name has a comma in it and is not quoted |
@@ -63,6 +64,19 @@ handed to the thread once nothing is queued):
 | from 256 clients | 61,031–72,727 | 71,839–78,740 |
 | `SET`s sent 64 at a time from 50 clients | 104,493–113,475 | 218,150–247,249 |
 | `GET`s sent 16 at a time from 50 clients | 1,083,424–1,318,392 | 1,025,641–1,244,555 |
+
+And `ci-runner-ab.csv`, another runner (AMD EPYC 7763), four rounds of
+the change as it is:
+
+| | before | after |
+|---|---|---|
+| `SET`s sent 64 at a time from 50 clients, a second | 103,530–110,516 | 222,272–233,046 |
+| durable `SET`s from 256 clients | 47,950–52,826 | 54,186–56,196 |
+| from 64 clients | 39,635–41,305 | 43,403–45,966 |
+| from one client | 4,973–5,139 | 5,004–5,031 |
+| `GET`s sent 16 at a time from 50 clients | 829,876–838,574 | 814,001–830,565 |
+| `GET`s from 50 clients | 72,490–74,794 | 70,998–80,678 |
+| resident memory after 3.5 million `SET`s, KiB | 2,239,600–2,245,836 | 2,374,608–2,376,700 |
 
 With the writer putting in up to 64 cells itself (`new`), the 8-client
 row was 22,512–23,529 and the 64-client row 41,589–47,136: its answer

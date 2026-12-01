@@ -733,7 +733,10 @@ checker to hold the shared secret that mints tokens.
   cells itself** when nothing was queued, to spare waking the thread:
   there 8 clients got 22,512–23,529 and 64 clients 41,589–47,136,
   less than before the change. The answer waited for the tree, and so
-  did the next write.
+  did the next write. On another runner (AMD EPYC 7763), four rounds
+  of the change as it is: one client's durable `SET`s 4,973–5,139
+  before and 5,004–5,031 after, `GET`s sent 16 at a time
+  829,876–838,574 and 814,001–830,565, no row behind.
 
   **What it costs:**
   - **32 bytes a cell written.** The name of a commit is 32 bytes where
