@@ -1,12 +1,12 @@
-before keys=1000000 sealed=true group=1 commit_ns=4340 view_ns=84
-after  keys=1000000 sealed=true group=1 waiting=0 commit_ns=3821 view_ns=119
-before keys=1000000 sealed=true group=64 commit_ns=4057 view_ns=85
-after  keys=1000000 sealed=true group=64 waiting=0 commit_ns=3684 view_ns=122
-before keys=1000000 sealed=true group=1 commit_ns=4392 view_ns=85
-after  keys=1000000 sealed=true group=1 waiting=0 commit_ns=3804 view_ns=120
-before keys=1000000 sealed=true group=64 commit_ns=4128 view_ns=111
-after  keys=1000000 sealed=true group=64 waiting=0 commit_ns=3579 view_ns=137
-before keys=1000000 sealed=true group=1 commit_ns=4358 view_ns=84
-after  keys=1000000 sealed=true group=1 waiting=0 commit_ns=4057 view_ns=119
-before keys=1000000 sealed=true group=64 commit_ns=4064 view_ns=85
-after  keys=1000000 sealed=true group=64 waiting=0 commit_ns=3596 view_ns=119
+before keys=1000000 sealed=true group=1 commit_ns=4389 view_ns=85
+after  keys=1000000 sealed=true group=1 waiting=0 commit_ns=3853 view_ns=120
+before keys=1000000 sealed=true group=64 commit_ns=4071 view_ns=85
+after  keys=1000000 sealed=true group=64 waiting=0 commit_ns=3575 view_ns=120
+before keys=1000000 sealed=true group=1 commit_ns=4362 view_ns=85
+after  keys=1000000 sealed=true group=1 waiting=0 commit_ns=3836 view_ns=120
+before keys=1000000 sealed=true group=64 commit_ns=4044 view_ns=85
+after  keys=1000000 sealed=true group=64 waiting=0 commit_ns=3580 view_ns=124
+before keys=1000000 sealed=true group=1 commit_ns=4399 view_ns=85
+after  keys=1000000 sealed=true group=1 waiting=0 commit_ns=3842 view_ns=119
+before keys=1000000 sealed=true group=64 commit_ns=4077 view_ns=85
+after  keys=1000000 sealed=true group=64 waiting=0 commit_ns=3565 view_ns=119

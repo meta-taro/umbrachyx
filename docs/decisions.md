@@ -701,11 +701,11 @@ checker to hold the shared secret that mints tokens.
   - **Putting them in changes nothing but the tree it makes**, so the
     store hands the cells over, a thread makes the tree, and the store
     takes it in: whoever writes does not wait. The server keeps one
-    thread for this. It is handed cells once 8,192 wait or once nothing
-    more is queued; 64 or fewer with nothing queued are put in by
-    whoever wrote them, which is what every write did before. A
-    decision and a stop have every cell put in first; a question reads
-    the cells where they are.
+    thread for this. It is handed cells once 8,192 wait, or once
+    nothing more is queued, and then even one: its answer does not
+    wait for the tree, and the cell goes in while the next write is on
+    its way to the disk. A decision and a stop have every cell put in
+    first; a question reads the cells where they are.
   - **Without that thread nothing waits past its record**: the library,
     the command line and the simulation put each record's cells in as
     before, and a log being replayed puts in 65,536 at a time.
@@ -716,47 +716,56 @@ checker to hold the shared secret that mints tokens.
 
   | | before | after |
   |---|---|---|
-  | `SET`s sent 64 at a time from 50 clients, a second | 189,197–191,205 | 402,577–407,000 |
-  | the wait of one such write in a hundred | 24.5–25.3 ms | 15.1–15.8 ms |
-  | durable `SET`s from 256 clients, a second | 113,186–113,636 | 127,389–134,680 |
-  | from 64 clients | 100,654–103,040 | 105,374–107,239 |
-  | from one client | 11,675–12,077 | 11,903–12,297 |
-  | `GET`s sent 16 at a time from 50 clients | 1,139,601–1,177,163 | 1,073,537–1,119,821 |
-  | `GET`s from 50 clients | 310,078–338,409 | 332,226–337,838 |
-  | resident memory after 3.5 million `SET`s, KiB | 2,238,192–2,239,100 | 2,407,876–2,416,292 |
+  | `SET`s sent 64 at a time from 50 clients, a second | 187,564–189,573 | 402,010–409,165 |
+  | the wait of one such write in a hundred | 24.8–25.4 ms | 15.5–15.7 ms |
+  | durable `SET`s from 256 clients, a second | 111,919–114,811 | 134,228–138,408 |
+  | from 64 clients | 97,371–101,163 | 109,830–115,607 |
+  | from one client | 11,844–12,470 | 11,905–12,358 |
+  | `GET`s sent 16 at a time from 50 clients | 1,128,668–1,138,952 | 1,044,386–1,104,362 |
+  | `GET`s from 50 clients | 332,779–338,409 | 332,226–335,570 |
+  | resident memory after 3.5 million `SET`s, KiB | 2,229,532–2,230,252 | 2,380,752–2,383,608 |
+
+  On a CI runner with four virtual processors (AMD EPYC 9V45), three
+  rounds, durable `SET`s from 8 clients went from 22,873–23,063 a
+  second to 31,990–33,069, from 64 clients from 47,037–48,508 to
+  59,666–62,054, and sent 64 at a time from 104,493–113,475 to
+  218,150–247,249. **A first form had whoever wrote put in up to 64
+  cells itself** when nothing was queued, to spare waking the thread:
+  there 8 clients got 22,512–23,529 and 64 clients 41,589–47,136,
+  less than before the change. The answer waited for the tree, and so
+  did the next write.
 
   **What it costs:**
   - **32 bytes a cell written.** The name of a commit is 32 bytes where
     the shared cell was a pointer: a one-key commit leaves 755 bytes
     held where it left 723, and a key written once 346 where it took
     314 (`--example memory_cost`, on a laptop).
-  - **`GET`s sent 16 at a time after many small writes are 2 to 9%
-    fewer.** After the same writes a server restarted on its log reads
-    as fast as before, no cell is left beside the tree, and a build in
-    which whoever writes puts every cell in itself reads as before: it
-    follows from two threads having made the leaves. Why that costs a
-    read was not found; one allocator arena for every thread did not
-    remove it.
+  - **`GET`s sent 16 at a time after many small writes are 2 to 8%
+    fewer** in the container. After the same writes a server restarted
+    on its log reads as fast as before, no cell is left beside the
+    tree, and a build in which whoever writes puts every cell in itself
+    reads nearly as before: it follows from two threads having made
+    the leaves. Why that costs a read was not found; one allocator
+    arena for every thread did not remove it.
   - **A listing of keys asked for while writes pour in takes longer**:
     it sorts the cells that wait, thousands of them, for every call.
-    With 50 clients sending 64 at a time a `SCAN` took 4.1 to 16.6 ms
-    where it took 0.6 to 3.1. A key's history took what it did (2.9 to
-    16.2 ms against 1.9 to 17.4), and at rest both cost what they did.
+    With 50 clients sending 64 at a time a `SCAN` took 1.1 to 10.2 ms
+    where it took 0.7 to 3.7. A key's history took 2.1 to 26.7 ms
+    where it took 1.5 to 17.1, and at rest both cost what they did.
     Putting every cell in before each question was tried first: a
     history then took 24 to 49 ms, and held the writers up for it.
-  - **Without the thread a commit costs less**, not more: 3.8–4.1 µs
-    where it cost 4.3–4.4, since the cell replaced is no longer looked
-    up among the commits. A view takes 120 ns to make where it took 85.
-  - **One more thread**, idle unless writes come faster than one at a
-    time.
+  - **Without the thread a commit costs less**, not more: 3.8–3.9 µs
+    where it cost 4.4, since the cell replaced is no longer looked up
+    among the commits. A view takes 120 ns to make where it took 85.
+  - **One more thread**, woken for every group of writes.
 
-  The slowest write under that load did not change (115 to 128 ms
-  before, 116 to 142 after), and in five million writes the bound on
-  waiting cells, about a million, was never reached: the thread came
-  back to find 6,377 waiting at the median and 14,234 at most.
-  **Look again if** the bound is reached on some machine, where writes
-  would wait for the tree as they did; and at the 32 bytes, which a
-  commit could spare by numbering commits.
+  The slowest write under that load did not change (118 to 139 ms
+  before, 113 to 153 after). Counted on the first form, in five million
+  writes the bound on waiting cells, about a million, was never
+  reached: the thread came back to find 6,377 waiting at the median and
+  14,234 at most. **Look again if** the bound is reached on some
+  machine, where writes would wait for the tree as they did; and at
+  the 32 bytes, which a commit could spare by numbering commits.
 - **No hash index of current values beside the tree** (measured, not
   taken). A table that keeps its history answers a `GET` by walking the
   prolly tree; an index of current values would answer it with one

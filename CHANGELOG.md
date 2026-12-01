@@ -2,18 +2,19 @@
 
 ## Unreleased
 
-- **Writes to a table that keeps its history, sent many at a time, are
-  about twice as fast on a small machine.** The cells commits write
-  now wait beside the tree and enter it together, put in by a thread
-  kept for that, where each group of writes paid for its own walk down
-  the tree and its own copies of it. A write is read back the moment
-  it is answered, as before. In a Linux container with 2 processors,
-  `SET`s sent 64 at a time from 50 clients went from 189,197–191,205 a
-  second to 402,577–407,000, and from 256 clients one at a time from
-  113,186–113,636 to 127,389–134,680. It costs 32 bytes a write (755
-  held where 723 were), 2 to 9% of `GET`s sent 16 at a time after many
-  small writes, and a `SCAN` asked for while writes pour in takes 4 to
-  17 ms where it took 1 to 3
+- **Writes to a table that keeps its history are faster, sent many at
+  a time about twice.** The cells commits write now wait beside the
+  tree and enter it together, put in by a thread kept for that, where
+  each group of writes paid for its own walk down the tree and its own
+  copies of it, and its answer waited for them. A write is read back
+  the moment it is answered, as before. On a CI runner with four
+  virtual processors, durable `SET`s from 8 clients went from
+  22,873–23,063 a second to 31,990–33,069, from 64 clients from
+  47,037–48,508 to 59,666–62,054, and sent 64 at a time from
+  104,493–113,475 to 218,150–247,249. It costs 32 bytes a write (755
+  held where 723 were), 2 to 8% of `GET`s sent 16 at a time after many
+  small writes (in a Linux container), and a `SCAN` asked for while
+  writes pour in takes up to 10 ms where it took up to 4
   (`bench/results/2026-12-01-cells-enter-the-tree-together/`).
 - **Sealing and opening a short value take about a fifth less.** Two of
   the eight block encryptions a 32-byte value cost depended only on

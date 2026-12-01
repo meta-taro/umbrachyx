@@ -28,57 +28,71 @@ tree together"). Measured before and after, in turn.
 | `gets-after-writes.txt` | `gets-after-writes.sh`: `GET`s sent 16 at a time from 50 clients, twice, after the writes `ab.sh` makes first, and twice more after the server is restarted on the same log. `after-no-thread` is the change built so that whoever writes puts every cell in itself |
 | `commits-without-the-thread.txt` | `commit_cost 1000000 1048576 sealed <group> [0]`: a commit in the process with no disk and no thread, cells put in after every record, as the library and the command line do. Both sides filled a commit a key |
 | `laptop-memory.txt` | `--example memory_cost`: bytes held per key written once and per commit that overwrites one |
-| `ci-runner-trial-commits.txt` | A first trial, before the change was built: cells kept in a map and put into the tree once `enter_together` of them waited, on the writing thread, with no reader looking beside the tree. `0` is the code before |
-
-`ab.csv`, `gets-after-writes.txt` and `commits-without-the-thread.txt`
-were taken one edit before the last: the listing of keys (`SCAN`) was
-then changed to read the waiting cells in step with the tree instead of
-copying the tree. `under-load.txt` is of the build with that edit.
+| `ci-runner-trial-commits.txt` | A first trial, before the change was built: cells kept in a map and put into the tree once `enter_together` of them waited, on the writing thread, with no reader looking beside the tree. `0` is the code before. AMD EPYC 7763 |
+| `ci-runner-ab-writer-puts-in-up-to-64.csv` | `bench/ab.sh before after 4` on the runner (AMD EPYC 7763), of the change as first built: with nothing queued, whoever wrote put in up to 64 cells itself. Writes from 64 clients lost a tenth there |
+| `ci-runner-thresholds.csv` | `ci-runner-thresholds.sh` on the runner (AMD EPYC 9V45): the code before, that first build (`new`), and the same with the writer putting in up to 1,024 cells, none, or all of them, three rounds. The last column is the longest wait. A side's name has a comma in it and is not quoted |
 
 ## What it says
 
 | | before | after |
 |---|---|---|
-| `SET`s sent 64 at a time from 50 clients, a second | 189,197–191,205 | 402,577–407,000 |
-| the wait of one such write in a hundred | 24.5–25.3 ms | 15.1–15.8 ms |
-| the longest wait under four million of them | 114.9–127.7 ms | 115.8–141.6 ms |
-| durable `SET`s from 256 clients, a second | 113,186–113,636 | 127,389–134,680 |
-| from 64 clients | 100,654–103,040 | 105,374–107,239 |
-| from one client | 11,675–12,077 | 11,903–12,297 |
-| `GET`s sent 16 at a time from 50 clients | 1,139,601–1,177,163 | 1,073,537–1,119,821 |
-| `GET`s from 50 clients | 310,078–338,409 | 332,226–337,838 |
-| resident memory after 3.5 million `SET`s, KiB | 2,238,192–2,239,100 | 2,407,876–2,416,292 |
-| a commit in the process, one to a sync, no thread | 4,340–4,392 ns | 3,804–4,057 ns |
-| the same, 64 to a sync | 4,057–4,128 ns | 3,579–3,684 ns |
+| `SET`s sent 64 at a time from 50 clients, a second | 187,564–189,573 | 402,010–409,165 |
+| the wait of one such write in a hundred | 24.8–25.4 ms | 15.5–15.7 ms |
+| the longest wait under four million of them | 118.4–138.6 ms | 112.8–152.6 ms |
+| durable `SET`s from 256 clients, a second | 111,919–114,811 | 134,228–138,408 |
+| from 64 clients | 97,371–101,163 | 109,830–115,607 |
+| from one client | 11,844–12,470 | 11,905–12,358 |
+| `GET`s sent 16 at a time from 50 clients | 1,128,668–1,138,952 | 1,044,386–1,104,362 |
+| `GET`s from 50 clients | 332,779–338,409 | 332,226–335,570 |
+| resident memory after 3.5 million `SET`s, KiB | 2,229,532–2,230,252 | 2,380,752–2,383,608 |
+| a commit in the process, one to a sync, no thread | 4,362–4,399 ns | 3,836–3,853 ns |
+| the same, 64 to a sync | 4,044–4,077 ns | 3,565–3,580 ns |
 | bytes a commit that overwrites a key leaves held | 723 | 755 |
 | bytes a key written once takes | 314 | 346 |
-| `UMBRA.HISTORY` while those writes pour in | 1.9–17.4 ms | 2.9–16.2 ms |
-| `SCAN 0 COUNT 10` meanwhile | 0.6–3.1 ms | 4.1–16.6 ms |
+| `UMBRA.HISTORY` while those writes pour in | 1.5–17.1 ms | 2.1–26.7 ms |
+| `SCAN 0 COUNT 10` meanwhile | 0.7–3.7 ms | 1.1–10.2 ms |
+
+On the CI runner, `ci-runner-thresholds.csv`, the code before against
+the rule the change ended with (`new, none here`: every waiting cell is
+handed to the thread once nothing is queued):
+
+| | before | after |
+|---|---|---|
+| durable `SET`s from 8 clients, a second | 22,873–23,063 | 31,990–33,069 |
+| from 64 clients | 47,037–48,508 | 59,666–62,054 |
+| from 256 clients | 61,031–72,727 | 71,839–78,740 |
+| `SET`s sent 64 at a time from 50 clients | 104,493–113,475 | 218,150–247,249 |
+| `GET`s sent 16 at a time from 50 clients | 1,083,424–1,318,392 | 1,025,641–1,244,555 |
+
+With the writer putting in up to 64 cells itself (`new`), the 8-client
+row was 22,512–23,529 and the 64-client row 41,589–47,136: its answer
+waited for the tree, and so did the next write. Handed over, a cell
+goes into the tree while the next write is on its way to the disk.
 
 - **Where it gains** is where the writing thread was the limit: writes
   sent many at a time. Half of that thread's work is now another
   thread's, and done for many cells at once. The clients here ran on
   the same two processors as the server.
 - **Where it loses:**
-  - 32 bytes a cell written, 7 to 8% of resident memory here.
-  - `GET`s sent 16 at a time after many small writes: 2 to 9% fewer.
+  - 32 bytes a cell written, 7% of resident memory here.
+  - `GET`s sent 16 at a time after many small writes: 2 to 8% fewer.
     `gets-after-writes.txt` narrows it: the same server restarted on
     its log reads as fast as the one before the change
-    (1,139,601–1,177,163 against 1,119,194–1,153,403), and the build
-    without the thread reads as before too (1,128,668–1,150,086
-    against 1,139,601–1,157,407), where the change reads
-    1,080,497–1,112,966. No cell was left beside the tree (checked
+    (1,126,761–1,176,471 against 1,121,705–1,170,275), and the build
+    without the thread reads nearly as before (1,108,033–1,165,501
+    against 1,130,582–1,168,224), where the change reads
+    1,043,841–1,098,901. No cell was left beside the tree (checked
     with a build that printed how many waited). So it follows from two
     threads having made the leaves; why that costs a read was not
     found. Limiting the allocator to one arena did not remove it
     (tried, output not kept).
   - A listing of keys while writes pour in sorts the cells that wait,
     thousands of them, for every call.
-- **Not shown here:** a machine with processors to spare, and x86
-  beyond the first trial. In that trial, on the runner, a commit went
-  from 6.5–6.9 µs to 5.0–5.1 with 32,768 cells entering together and
+- **Not shown here:** a machine with processors to spare and a disk
+  of its own. In the first trial on the runner a commit went from
+  6.5–6.9 µs to 5.0–5.1 with 32,768 cells entering together and
   4.4–4.6 with 131,072, all on one thread.
-- Counted with a build that logged it, during five million writes sent
-  64 at a time: the bound on waiting cells (1,048,576) was never
+- Counted with a build that logged it (the first build), during five
+  million writes sent 64 at a time: the bound on waiting cells (1,048,576) was never
   reached; the thread came back 796 times and found 6,377 cells waiting
   at the median, 14,234 at most (output not kept).
