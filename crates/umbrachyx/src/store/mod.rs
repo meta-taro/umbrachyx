@@ -449,6 +449,8 @@ struct Head {
     /// in `state`: a group's commits go into the tree together, once.
     /// Empty whenever no record is being applied.
     pending: BTreeMap<Bytes, Bytes>,
+    /// Trial: cells answered and not yet in the tree, across groups.
+    waiting: Hamt,
 }
 
 impl Head {
@@ -457,6 +459,7 @@ impl Head {
         self.pending
             .get(key)
             .map(|cell| &**cell)
+            .or_else(|| self.waiting.get(key).map(|cell| &**cell))
             .or_else(|| self.state.get(key))
     }
 
@@ -623,6 +626,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
                     state: Tree::empty(),
                     latest: Hamt::empty(),
                     pending: BTreeMap::new(),
+                    waiting: Hamt::empty(),
                 },
             )]),
             commits: HashMap::new(),
@@ -1516,15 +1520,35 @@ impl<S: Storage, C: Clock> Store<S, C> {
         let (latest_cells, cells): (Vec<_>, Vec<_>) =
             all_cells.into_iter().partition(|(key, _)| is_latest(key));
         let commits = &self.commits;
-        let written = written_over(&cells, |key| head.held_shared(key, commits));
+        let at = trial_flush_at();
+        let written = if at == 0 {
+            written_over(&cells, |key| head.held_shared(key, commits))
+        } else {
+            written_over(&cells, |key| head.waiting.get(key).cloned())
+        };
         let latest_written = if commit.branch == MAIN_BRANCH || current_only {
             Vec::new()
         } else {
             written_over(&latest_cells, |key| head.latest.get(key).cloned())
         };
-        head.pending.extend(cells);
-        if !in_group {
-            head.flush();
+        if at == 0 {
+            head.pending.extend(cells);
+            if !in_group {
+                head.flush();
+            }
+        } else {
+            for (key, cell) in cells {
+                head.waiting = head.waiting.insert(key, cell);
+            }
+            if head.waiting.len() >= at {
+                let entries = std::mem::replace(&mut head.waiting, Hamt::empty()).sorted_entries();
+                for (key, _) in &entries {
+                    // What a finished build would keep of the cell replaced:
+                    // the id of the commit that wrote it.
+                    std::hint::black_box(head.state.get(key).map(|cell| cell[0]));
+                }
+                head.state = head.state.insert_sorted(entries);
+            }
         }
         let latest = latest_cells
             .into_iter()
@@ -1640,6 +1664,18 @@ fn refused(refusal: Refusal, table: &[u8]) -> StoreError {
         Refusal::BadName => StoreError::BadTableName,
         Refusal::InUse => StoreError::TableInUse(table.to_vec()),
     }
+}
+
+/// Trial: how many cells wait before they enter the tree together; 0
+/// keeps the present path.
+fn trial_flush_at() -> usize {
+    static AT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *AT.get_or_init(|| {
+        std::env::var("UMBRA_FLUSH_AT")
+            .ok()
+            .and_then(|at| at.parse().ok())
+            .unwrap_or(0)
+    })
 }
 
 /// The cells `commit` writes, sorted by key. Edits apply in order, so the

@@ -1,0 +1,35 @@
+# Trial only, not for merging: what a commit to a table with history
+# costs when its cells enter the tree many at a time, on one runner, in
+# turn. Readers do not see the waiting cells in this build.
+name: trial
+
+on:
+  push:
+    branches: ['trial/**']
+
+permissions:
+  contents: read
+
+jobs:
+  trial:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build
+        run: cargo build --release -p umbrachyx --example commit_cost
+      - name: Commits
+        run: |
+          lscpu | grep -E '^(Model name|CPU\(s\)|Thread|Core)' | tee commits.txt
+          for run in 1 2 3; do
+            for at in 0 1024 8192 32768 131072; do
+              for group in 64 1024; do
+                echo -n "run=$run enter_together=$at " | tee -a commits.txt
+                UMBRA_FLUSH_AT=$at target/release/examples/commit_cost 1000000 1048576 sealed $group | tee -a commits.txt
+              done
+            done
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trial
+          path: commits.txt

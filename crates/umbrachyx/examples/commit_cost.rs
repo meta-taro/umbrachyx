@@ -91,9 +91,15 @@ fn main() {
     };
     store.create_branch("bench", MAIN_BRANCH).expect("branches");
     for chunk in (0..keys).collect::<Vec<_>>().chunks(1_000) {
-        store
-            .commit("bench", chunk.iter().map(|&n| set(n)).collect(), by())
-            .expect("fills");
+        let requests = chunk
+            .iter()
+            .map(|&n| CommitRequest {
+                branch: "bench".to_owned(),
+                edits: vec![set(n)],
+                provenance: by(),
+            })
+            .collect();
+        store.commit_all(requests).expect("fills");
     }
     let mut x = 0x9E37_79B9_7F4A_7C15_u64;
     let started = Instant::now();
