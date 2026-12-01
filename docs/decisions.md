@@ -757,10 +757,18 @@ checker to hold the shared secret that mints tokens.
     where it took 1.5 to 17.1, and at rest both cost what they did.
     Putting every cell in before each question was tried first: a
     history then took 24 to 49 ms, and held the writers up for it.
+    Not timed: a question that needs a whole tree while writes pour in
+    (`UMBRA.CELLS`, a diff across branches), which has the waiting
+    cells put into a copy of the tree for each call.
   - **Without the thread a commit costs less**, not more: 3.8–3.9 µs
     where it cost 4.4, since the cell replaced is no longer looked up
     among the commits. A view takes 120 ns to make where it took 85.
   - **One more thread**, woken for every group of writes.
+
+  **Opening a log got faster**, since its cells enter the tree 65,536
+  at a time: a log of three million `SET`s opened in 7.7 to 7.9 s where
+  it took 14.0, holding 7% more at its peak (2,516,132–2,516,404 KiB
+  against 2,342,584–2,352,064).
 
   The slowest write under that load did not change (118 to 139 ms
   before, 113 to 153 after). Counted on the first form, in five million

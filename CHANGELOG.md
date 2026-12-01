@@ -14,7 +14,8 @@
   104,493–113,475 to 218,150–247,249. It costs 32 bytes a write (755
   held where 723 were), 2 to 8% of `GET`s sent 16 at a time after many
   small writes (in a Linux container), and a `SCAN` asked for while
-  writes pour in takes up to 10 ms where it took up to 4
+  writes pour in takes up to 10 ms where it took up to 4. A log of
+  three million `SET`s opens in 7.7 to 7.9 s where it took 14.0
   (`bench/results/2026-12-01-cells-enter-the-tree-together/`).
 - **Sealing and opening a short value take about a fifth less.** Two of
   the eight block encryptions a 32-byte value cost depended only on

@@ -1,0 +1,69 @@
+diff --git a/crates/umbrachyx/src/store/committer/tree.rs b/crates/umbrachyx/src/store/committer/tree.rs
+index b5f17dd..2a3bdd7 100644
+--- a/crates/umbrachyx/src/store/committer/tree.rs
++++ b/crates/umbrachyx/src/store/committer/tree.rs
+@@ -107,7 +107,9 @@ impl TreeHand {
+         if self.is_out.load(Ordering::Relaxed) {
+             return;
+         }
+-        let Some(entering) = Self::next_cells(store, is_idle) else {
++        let Some(entering) =
++            Self::next_cells(store, is_idle, trial("UMBRA_ENTER_HERE", ENTER_HERE))
++        else {
+             return;
+         };
+         if lock(&self.out).send(entering).is_err() {
+@@ -119,25 +121,29 @@ impl TreeHand {
+ 
+     /// The thread brought a tree and `store` took it in: the cells that
+     /// waited meanwhile, for the thread to go on with, if they are for
+-    /// it by the same rule. The caller holds the store.
++    /// it by the same rule. With nothing queued it takes even a few: it
++    /// is awake, and putting them in here would hold the store, and
++    /// whoever writes next, for as long. The caller holds the store.
+     pub(super) fn next<S: Storage, C: Clock>(
+         &self,
+         store: &mut Store<S, C>,
+         is_idle: bool,
+     ) -> Option<Entering> {
+-        let next = Self::next_cells(store, is_idle);
++        let next = Self::next_cells(store, is_idle, 0);
+         self.is_out.store(next.is_some(), Ordering::Relaxed);
+         next
+     }
+ 
+-    /// The cells for the thread, if enough wait, or more than a few with
+-    /// nothing queued. A few with nothing queued are put in here.
++    /// The cells for the thread, if enough wait, or more than `here`
++    /// with nothing queued. Up to `here` with nothing queued are put in
++    /// by the caller.
+     fn next_cells<S: Storage, C: Clock>(
+         store: &mut Store<S, C>,
+         is_idle: bool,
++        here: usize,
+     ) -> Option<Entering> {
+         let waiting = store.cells_waiting();
+-        if waiting >= ENTER_TOGETHER || (is_idle && waiting > ENTER_HERE) {
++        if waiting >= trial("UMBRA_ENTER_TOGETHER", ENTER_TOGETHER) || (is_idle && waiting > here) {
+             return store.hand_cells_over();
+         }
+         if is_idle && waiting > 0 {
+@@ -146,3 +152,18 @@ impl TreeHand {
+         None
+     }
+ }
++
++/// Trial only: a threshold from the environment.
++fn trial(name: &str, or: usize) -> usize {
++    static READ: std::sync::OnceLock<std::collections::HashMap<String, usize>> =
++        std::sync::OnceLock::new();
++    READ.get_or_init(|| {
++        std::env::vars()
++            .filter(|(key, _)| key.starts_with("UMBRA_ENTER_"))
++            .filter_map(|(key, value)| Some((key, value.parse().ok()?)))
++            .collect()
++    })
++    .get(name)
++    .copied()
++    .unwrap_or(or)
++}

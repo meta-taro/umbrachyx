@@ -19,19 +19,21 @@ tree together"). Measured before and after, in turn.
 
 ## Files
 
-`before` is `0750e61`; `after` is the change.
+`before` is `0750e61`; `after` is the change (`9290612`), unless a row
+says otherwise.
 
 | File | What |
 |---|---|
 | `ab.csv` | `bench/ab.sh before after 3`: a server of each in turn on a fresh log, three rounds (`old` is before). The rows of tables without history are in it too; the change does not touch them |
 | `under-load.txt` | `under-load.sh`: while 50 clients send four million `SET`s 64 at a time, the rate, the wait at the median, of one in a hundred and the longest; and how long five `UMBRA.HISTORY` and five `SCAN 0 COUNT 10` took meanwhile, each with a new connection |
-| `gets-after-writes.txt` | `gets-after-writes.sh`: `GET`s sent 16 at a time from 50 clients, twice, after the writes `ab.sh` makes first, and twice more after the server is restarted on the same log. `after-no-thread` is the change built so that whoever writes puts every cell in itself |
+| `gets-after-writes.txt` | `gets-after-writes.sh`: `GET`s sent 16 at a time from 50 clients, twice, after the writes `ab.sh` makes first, and twice more after the server is restarted on the same log. `after-no-thread` is the change built so that whoever writes puts every cell in itself: in `store/committer/tree.rs`, `CELLS_THAT_MAY_WAIT` set to 0 and the condition in `next_cells` to one that never holds |
 | `commits-without-the-thread.txt` | `commit_cost 1000000 1048576 sealed <group> [0]`: a commit in the process with no disk and no thread, cells put in after every record, as the library and the command line do. Both sides filled a commit a key |
+| `open.txt` | `open.sh before before after`: a log of three million `SET`s written by the code before, then opened three times by each: seconds for a command that opens it and prints the tables, and the most memory it held |
 | `laptop-memory.txt` | `--example memory_cost`: bytes held per key written once and per commit that overwrites one |
-| `ci-runner-ab.csv` | `bench/ab.sh before after 4` on the runner (AMD EPYC 7763), of the change as it is: four rounds |
-| `ci-runner-trial-commits.txt` | A first trial, before the change was built: cells kept in a map and put into the tree once `enter_together` of them waited, on the writing thread, with no reader looking beside the tree. `0` is the code before. AMD EPYC 7763 |
-| `ci-runner-ab-writer-puts-in-up-to-64.csv` | `bench/ab.sh before after 4` on the runner (AMD EPYC 7763), of the change as first built: with nothing queued, whoever wrote put in up to 64 cells itself. Writes from 64 clients lost a tenth there |
-| `ci-runner-thresholds.csv` | `ci-runner-thresholds.sh` on the runner (AMD EPYC 9V45): the code before, that first build (`new`), and the same with the writer putting in up to 1,024 cells, none, or all of them, three rounds. The last column is the longest wait. A side's name has a comma in it and is not quoted |
+| `ci-runner-ab.csv` | `bench/ab.sh before after 4` on the runner (AMD EPYC 7763), of the change as it is (`9290612`): four rounds |
+| `ci-runner-trial-commits.txt` | A first trial, before the change was built: cells kept in a map and put into the tree once `enter_together` of them waited, on the writing thread, with no reader looking beside the tree. `0` is the code before. AMD EPYC 7763; commit `640e8d7` on a trial branch |
+| `ci-runner-ab-writer-puts-in-up-to-64.csv` | `bench/ab.sh before after 4` on the runner (AMD EPYC 7763), of the change as first built (`f22aa1b`): with nothing queued, whoever wrote put in up to 64 cells itself. Writes from 64 clients lost a tenth there |
+| `ci-runner-thresholds.csv` | `ci-runner-thresholds.sh` on the runner (AMD EPYC 9V45): the code before, that first build (`new`), and the same with the writer putting in up to 1,024 cells, none, or all of them, three rounds. The last column is the longest wait. A side's name has a comma in it and is not quoted. The build is `f22aa1b` with `ci-runner-thresholds.patch`, which lets the environment set the two thresholds and has the thread take even a few cells once it is awake |
 
 ## What it says
 
@@ -50,6 +52,8 @@ tree together"). Measured before and after, in turn.
 | the same, 64 to a sync | 4,044–4,077 ns | 3,565–3,580 ns |
 | bytes a commit that overwrites a key leaves held | 723 | 755 |
 | bytes a key written once takes | 314 | 346 |
+| opening a log of three million `SET`s | 13.95–13.97 s | 7.72–7.93 s |
+| the most memory held while opening it, KiB | 2,342,584–2,352,064 | 2,516,132–2,516,404 |
 | `UMBRA.HISTORY` while those writes pour in | 1.5–17.1 ms | 2.1–26.7 ms |
 | `SCAN 0 COUNT 10` meanwhile | 0.7–3.7 ms | 1.1–10.2 ms |
 
@@ -102,6 +106,9 @@ goes into the tree while the next write is on its way to the disk.
     (tried, output not kept).
   - A listing of keys while writes pour in sorts the cells that wait,
     thousands of them, for every call.
+  - Not timed: a question that needs a whole tree while writes pour
+    in (`UMBRA.CELLS`, a diff across branches). It has the waiting
+    cells put into a copy of the tree for each call.
 - **Not shown here:** a machine with processors to spare and a disk
   of its own. In the first trial on the runner a commit went from
   6.5–6.9 µs to 5.0–5.1 with 32,768 cells entering together and
