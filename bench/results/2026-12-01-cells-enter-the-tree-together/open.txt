@@ -1,0 +1,7 @@
+log bytes: 402653184
+./before opens in 13.95 s, at most 2352064 KiB
+./after opens in 7.89 s, at most 2516140 KiB
+./before opens in 13.96 s, at most 2342584 KiB
+./after opens in 7.72 s, at most 2516132 KiB
+./before opens in 13.97 s, at most 2342724 KiB
+./after opens in 7.93 s, at most 2516404 KiB

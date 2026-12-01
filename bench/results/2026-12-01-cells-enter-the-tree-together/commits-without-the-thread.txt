@@ -1,0 +1,12 @@
+before keys=1000000 sealed=true group=1 commit_ns=4389 view_ns=85
+after  keys=1000000 sealed=true group=1 waiting=0 commit_ns=3853 view_ns=120
+before keys=1000000 sealed=true group=64 commit_ns=4071 view_ns=85
+after  keys=1000000 sealed=true group=64 waiting=0 commit_ns=3575 view_ns=120
+before keys=1000000 sealed=true group=1 commit_ns=4362 view_ns=85
+after  keys=1000000 sealed=true group=1 waiting=0 commit_ns=3836 view_ns=120
+before keys=1000000 sealed=true group=64 commit_ns=4044 view_ns=85
+after  keys=1000000 sealed=true group=64 waiting=0 commit_ns=3580 view_ns=124
+before keys=1000000 sealed=true group=1 commit_ns=4399 view_ns=85
+after  keys=1000000 sealed=true group=1 waiting=0 commit_ns=3842 view_ns=119
+before keys=1000000 sealed=true group=64 commit_ns=4077 view_ns=85
+after  keys=1000000 sealed=true group=64 waiting=0 commit_ns=3565 view_ns=119

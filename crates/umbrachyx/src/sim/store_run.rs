@@ -25,6 +25,13 @@
 //! promise above holds for it too; undoing a commit must leave that table
 //! as it was.
 //!
+//! In half the runs the cells commits write wait beside the trees and
+//! enter them at moments the seed picks, handed over and taken in as a
+//! server's thread for it would, or all at once; a tree made for a store
+//! that has restarted since comes back to the new one, which must leave
+//! it. After every step each branch must read as its model, key by key
+//! and as a whole, whatever waits.
+//!
 //! Damage to the disk is the log's business and is covered by its own run.
 
 use std::collections::BTreeMap;
@@ -35,8 +42,8 @@ use super::rng::Rng;
 use crate::log::{Edit, Engine, LogError};
 use crate::store::follow::{FollowError, follow_once};
 use crate::store::{
-    Approved, Clock, CommitId, CommitRequest, MAIN_BRANCH, Merged, Provenance, Reverted, Store,
-    StoreError,
+    Approved, Clock, CommitId, CommitRequest, Entering, MAIN_BRANCH, Merged, Provenance, Reverted,
+    Store, StoreError,
 };
 
 const STEPS: usize = 64;
@@ -62,6 +69,16 @@ const REVERT_PERCENT: u64 = 4;
 /// from its own generator, so adding reviews left the other choices of a
 /// seed as they were.
 const REVIEW_PERCENT: u64 = 6;
+/// Mixed into the seed for the generator that picks when cells enter the
+/// trees: its own, so the other choices of a seed are as they were.
+const CELLS_SALT: u64 = 0x5eed_ce11_5a17_2026;
+/// The most cells that may wait beside a tree in a run that lets any.
+const MAX_CELLS_WAITING: u64 = 40;
+/// Out of 100, per step of such a run: hand the waiting cells over; make
+/// the tree of the ones handed over and take it in; put every cell in.
+const HAND_OVER_PERCENT: u64 = 35;
+const TAKE_IN_PERCENT: u64 = 25;
+const SETTLE_PERCENT: u64 = 8;
 /// Mixed into the seed for the review generator.
 const REVIEW_SALT: u64 = 0x5eed_a991_2026_1111;
 /// Out of 100, per plain commit step: write several commits with one sync.
@@ -108,6 +125,12 @@ pub struct Outcome {
     pub replica_restarts: usize,
     /// Runs in which the replica held current values only.
     pub replicas_holding_current_only: usize,
+    /// Times cells were handed over to enter a tree; trees made of them
+    /// that the store took in, and that it left because the cells had
+    /// entered another way or the store had restarted.
+    pub cells_handed_over: usize,
+    pub trees_taken_in: usize,
+    pub trees_left: usize,
     /// What the network did to the answers on their way to the replica.
     pub carried: Carried,
 }
@@ -162,6 +185,12 @@ struct Run {
     replica_holds_current_only: bool,
     following: Rng,
     net: Net,
+    /// Picks when cells enter the trees.
+    cells: Rng,
+    /// How many cells may wait beside a tree; none in half the runs.
+    cells_wait: usize,
+    /// Cells handed over and not taken in yet.
+    entering: Option<Entering>,
 }
 
 pub fn run(seed: u64) -> Result<Outcome, String> {
@@ -181,6 +210,13 @@ pub fn run(seed: u64) -> Result<Outcome, String> {
         replica_holds_current_only,
     )
     .map_err(|e| format!("empty replica fails to open: {e}"))?;
+    let mut cells = Rng::new(seed ^ CELLS_SALT);
+    let cells_wait = if (seed / 2) % 2 == 1 {
+        1 + cells.below(MAX_CELLS_WAITING) as usize
+    } else {
+        0
+    };
+    store.let_cells_wait(cells_wait);
     let mut run = Run {
         rng,
         store,
@@ -194,9 +230,13 @@ pub fn run(seed: u64) -> Result<Outcome, String> {
         replica_holds_current_only,
         following,
         net: Net::default(),
+        cells,
+        cells_wait,
+        entering: None,
     };
     for step in 0..STEPS {
         run.step(step)?;
+        run.tend_cells(step)?;
         run.follow(step)?;
     }
     run.check_replica()?;
@@ -214,6 +254,52 @@ impl Run {
         } else {
             self.restart(step, true)
         }
+    }
+
+    /// Moves cells on their way into the trees, then reads every branch.
+    fn tend_cells(&mut self, step: usize) -> Result<(), String> {
+        if self.cells_wait == 0 {
+            return Ok(());
+        }
+        let roll = self.cells.below(100);
+        if roll < HAND_OVER_PERCENT {
+            if self.entering.is_none() {
+                self.entering = self.store.hand_cells_over();
+                self.outcome.cells_handed_over += usize::from(self.entering.is_some());
+            }
+        } else if roll < HAND_OVER_PERCENT + TAKE_IN_PERCENT {
+            if let Some(entering) = self.entering.take() {
+                let was_entering = self.store.has_cells_entering();
+                drop(self.store.take_in_entered(entering.enter()));
+                if was_entering && !self.store.has_cells_entering() {
+                    self.outcome.trees_taken_in += 1;
+                } else {
+                    self.outcome.trees_left += 1;
+                }
+            }
+        } else if roll < HAND_OVER_PERCENT + TAKE_IN_PERCENT + SETTLE_PERCENT {
+            self.store.settle();
+        }
+        self.check_reads(step)
+    }
+
+    /// Every branch holds its model, read as a whole and key by key.
+    fn check_reads(&self, step: usize) -> Result<(), String> {
+        for (branch, model) in &self.models {
+            if entries_of(&self.store, branch) != *model {
+                return Err(format!(
+                    "step {step}: {branch} does not read as what was written to it"
+                ));
+            }
+            for (key, value) in model {
+                if self.store.get(branch, key).as_deref() != Some(value.as_slice()) {
+                    return Err(format!(
+                        "step {step}: {branch} reads a key apart from the whole"
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn commit(&mut self, step: usize) -> Result<(), String> {
@@ -590,6 +676,9 @@ impl Run {
         let clock = SimClock::new(&mut self.rng);
         self.store = Store::open(disk, clock)
             .map_err(|e| format!("step {step}: store fails to reopen: {e}"))?;
+        // Cells handed over before are not this store's: the tree made
+        // of them is brought to it all the same, and must be left.
+        self.store.let_cells_wait(self.cells_wait);
         self.check_recovered(step)?;
         self.check_time(step)?;
         self.check_rejections(step)?;
@@ -755,6 +844,9 @@ mod tests {
             total.replica_records += outcome.replica_records;
             total.replica_restarts += outcome.replica_restarts;
             total.replicas_holding_current_only += outcome.replicas_holding_current_only;
+            total.cells_handed_over += outcome.cells_handed_over;
+            total.trees_taken_in += outcome.trees_taken_in;
+            total.trees_left += outcome.trees_left;
             total.carried.lost += outcome.carried.lost;
             total.carried.late += outcome.carried.late;
             total.carried.cut += outcome.carried.cut;
@@ -789,6 +881,9 @@ mod tests {
         assert!(total.replica_restarts >= 1_000, "{total:?}");
         assert!(total.replicas_holding_current_only >= 100, "{total:?}");
         assert!(total.replica_records >= 10_000, "{total:?}");
+        assert!(total.cells_handed_over >= 500, "{total:?}");
+        assert!(total.trees_taken_in >= 200, "{total:?}");
+        assert!(total.trees_left >= 50, "{total:?}");
         assert!(total.carried.lost >= 500, "{total:?}");
         assert!(total.carried.late >= 200, "{total:?}");
         assert!(total.carried.cut >= 500, "{total:?}");

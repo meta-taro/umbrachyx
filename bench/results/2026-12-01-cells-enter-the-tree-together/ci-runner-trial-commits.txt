@@ -1,0 +1,34 @@
+CPU(s):                                  4
+Model name:                              AMD EPYC 7763 64-Core Processor
+Thread(s) per core:                      2
+Core(s) per socket:                      2
+run=1 enter_together=0 keys=1000000 sealed=true group=64 commit_ns=6782 view_ns=122
+run=1 enter_together=0 keys=1000000 sealed=true group=1024 commit_ns=6894 view_ns=120
+run=1 enter_together=1024 keys=1000000 sealed=true group=64 commit_ns=6010 view_ns=121
+run=1 enter_together=1024 keys=1000000 sealed=true group=1024 commit_ns=6482 view_ns=119
+run=1 enter_together=8192 keys=1000000 sealed=true group=64 commit_ns=6271 view_ns=120
+run=1 enter_together=8192 keys=1000000 sealed=true group=1024 commit_ns=6089 view_ns=120
+run=1 enter_together=32768 keys=1000000 sealed=true group=64 commit_ns=5075 view_ns=121
+run=1 enter_together=32768 keys=1000000 sealed=true group=1024 commit_ns=4968 view_ns=122
+run=1 enter_together=131072 keys=1000000 sealed=true group=64 commit_ns=4567 view_ns=117
+run=1 enter_together=131072 keys=1000000 sealed=true group=1024 commit_ns=4639 view_ns=119
+run=2 enter_together=0 keys=1000000 sealed=true group=64 commit_ns=6724 view_ns=119
+run=2 enter_together=0 keys=1000000 sealed=true group=1024 commit_ns=6496 view_ns=119
+run=2 enter_together=1024 keys=1000000 sealed=true group=64 commit_ns=6031 view_ns=119
+run=2 enter_together=1024 keys=1000000 sealed=true group=1024 commit_ns=6467 view_ns=134
+run=2 enter_together=8192 keys=1000000 sealed=true group=64 commit_ns=6362 view_ns=120
+run=2 enter_together=8192 keys=1000000 sealed=true group=1024 commit_ns=6376 view_ns=120
+run=2 enter_together=32768 keys=1000000 sealed=true group=64 commit_ns=5100 view_ns=120
+run=2 enter_together=32768 keys=1000000 sealed=true group=1024 commit_ns=5036 view_ns=122
+run=2 enter_together=131072 keys=1000000 sealed=true group=64 commit_ns=4398 view_ns=119
+run=2 enter_together=131072 keys=1000000 sealed=true group=1024 commit_ns=4617 view_ns=119
+run=3 enter_together=0 keys=1000000 sealed=true group=64 commit_ns=6820 view_ns=120
+run=3 enter_together=0 keys=1000000 sealed=true group=1024 commit_ns=6883 view_ns=121
+run=3 enter_together=1024 keys=1000000 sealed=true group=64 commit_ns=6188 view_ns=128
+run=3 enter_together=1024 keys=1000000 sealed=true group=1024 commit_ns=7034 view_ns=124
+run=3 enter_together=8192 keys=1000000 sealed=true group=64 commit_ns=6503 view_ns=150
+run=3 enter_together=8192 keys=1000000 sealed=true group=1024 commit_ns=6306 view_ns=121
+run=3 enter_together=32768 keys=1000000 sealed=true group=64 commit_ns=5064 view_ns=120
+run=3 enter_together=32768 keys=1000000 sealed=true group=1024 commit_ns=4968 view_ns=140
+run=3 enter_together=131072 keys=1000000 sealed=true group=64 commit_ns=4609 view_ns=119
+run=3 enter_together=131072 keys=1000000 sealed=true group=1024 commit_ns=4602 view_ns=120

@@ -1,0 +1,18 @@
+./before rps,p50,p99,max ms: "190421.78","16.191","24.831","118.399"
+./before history, microseconds:  9312 16892 10115 15794 7389
+./before scan, microseconds:     3677 844 772 2626 2090
+./after rps,p50,p99,max ms: "398565.16","7.399","16.119","112.831"
+./after history, microseconds:  6913 3379 10608 2075 8497
+./after scan, microseconds:     1985 4539 1088 5940 9782
+./before rps,p50,p99,max ms: "192335.42","16.031","24.687","138.623"
+./before history, microseconds:  16896 2169 16316 13481 11967
+./before scan, microseconds:     818 1896 1226 964 1291
+./after rps,p50,p99,max ms: "375093.78","7.815","15.311","152.575"
+./after history, microseconds:  8195 9035 26711 15856 4521
+./after scan, microseconds:     10233 8975 3162 6084 6447
+./before rps,p50,p99,max ms: "192418.70","15.951","24.847","125.951"
+./before history, microseconds:  1527 16620 12092 17092 14814
+./before scan, microseconds:     773 1469 2460 1502 737
+./after rps,p50,p99,max ms: "399920.03","7.359","15.623","152.319"
+./after history, microseconds:  3401 2827 2892 5961 9629
+./after scan, microseconds:     6919 7616 5533 6072 7063

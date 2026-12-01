@@ -495,8 +495,8 @@ checker to hold the shared secret that mints tokens.
 
 - **The log is the truth and the tree is rebuilt from it.** A commit is
   applied to the tree only after its record is synced, and opening the
-  store replays the log into a new tree. Nothing the tree holds can be
-  missing from the log.
+  store replays the log into a new tree. Nothing the tree holds, and
+  nothing waiting to enter it, can be missing from the log.
 - **A failed commit leaves the tree unchanged**, and the store, like the
   log, refuses further commits until it is reopened.
 - **Group commit has no thread of its own: whoever waits for a commit
@@ -520,29 +520,34 @@ checker to hold the shared secret that mints tokens.
     than it gathered.
   - **A commit sent and never waited for** is written by the next writer,
     the next question about the history, or the stop.
+  - **The one thread the committer keeps writes nothing**: it puts cells
+    into the trees ("The cells commits write enter the tree together",
+    below). Writing still has no thread of its own.
   - **Where it loses:** with 256 clients the server did about 80,000
     durable `SET`s a second and Valkey about 128,000. Each connection has
     a thread, and 256 of them on two processors spend their time being
     scheduled; that is the server's design, not the commit's.
 - **Readers on other threads read a view the committer publishes.** A view
-  is each branch's name and the root of its tree; trees never change once
-  built, so taking one copies a pointer per branch. After writing a group,
+  is each branch's name, the root of its tree and the cells waiting to
+  enter it; neither changes once built, so taking one copies a few
+  pointers per branch. After writing a group,
   and before answering its writers, the committer swaps the shared view
   for a new one. A reader holds the lock only to copy that pointer, never
   while the committer syncs, and a writer that has been answered reads its
   own write back.
 - **Every past state can be read, and no commit keeps a whole tree.**
   Only the head of each branch has one. Every commit keeps the cells it
-  wrote and the cells those replaced, which is enough to go either way
-  along a line of history:
+  wrote and which commit wrote the cells those replaced, which is enough
+  to go either way along a line of history:
   - **A past tree** is made when asked for, from the head of its branch by
     putting back what was written since, or from nothing by replaying
     what was written before, whichever is nearer.
   - **A diff between two commits on one line** is read from the cells
     written between them, with no tree. It costs the commits in between.
   - **A key's value at an old commit** is found along the key's own
-    chain: each cell names the commit that wrote it, and that commit holds
-    the cell it replaced. It costs the times the key was written since.
+    chain: each cell names the commit that wrote it, and that commit
+    names the one whose cell it replaced. It costs the times the key was
+    written since.
   - **A merge** reads what the incoming branch changed and looks each key
     up at the head it merges into, so it does not cost how far that
     branch has moved.
@@ -587,7 +592,8 @@ checker to hold the shared secret that mints tokens.
   still work on them. It was taken out again. **Try it again** on a
   machine with processors to spare, and look first at the work itself:
   a leaf is copied whole, 32 keys and 32 values each counted up and
-  later down, for one changed value.
+  later down, for one changed value. (The work itself has since been
+  moved: see "The cells commits write enter the tree together" below.)
 - **A leaf shares its keys with the leaf it replaces and holds its
   values in one buffer** (measured; taken for the release machine,
   against what it costs elsewhere). A leaf was a list of keys and
@@ -660,7 +666,8 @@ checker to hold the shared secret that mints tokens.
   replaces. Skipping the first left a commit at about 6.7 µs with
   1,000,000 keys in a Linux virtual machine, as before: the second
   lookup walks the nodes the first brought into the cache, and the cost
-  of the pair was the first.
+  of the pair was the first. (That lookup is now made for many writes
+  at once, in key order, by another thread: see below.)
 - **Keeping a group's cells in a hash table, sorted once at the end,
   gave under 2%** (measured, not taken). The cells of a group wait in a
   map ordered by key until the group goes into the tree; a profile in a
@@ -669,6 +676,107 @@ checker to hold the shared secret that mints tokens.
   sending 64 at a time were ahead in six of six pairs of runs there, by
   1 to 6% and 1.5% in the middle, and no different on a laptop or from
   256 clients. Too little to tell from the machine's own variation.
+  (Cells now wait in a hash map for another reason, across groups: see
+  below.)
+- **The cells commits write enter the tree together, and a thread kept
+  for it puts them in** (measured; taken, with what it costs). A cell
+  put into the tree alone pays for a walk down it to find the cell it
+  replaces, a second walk to put it in, and a copy of the leaf it lands
+  in and of every node above. With a million keys, in a Linux container
+  with 2 processors, a one-key commit cost about 4.2 µs of which the
+  tree was about 2.9: 1.3 in a build with the tree taken out
+  (`cargo run --release --example commit_cost`; that build was not
+  kept). Many cells sorted and put in together share those walks
+  and copies. So:
+  - **Cells wait beside the tree** in a map of their own, the newest of
+    each key, and every reader looks there first: a view carries the
+    waiting cells with the tree, so a write is still read back the
+    moment it is answered. A commit is applied to the tree after its
+    record is synced, as before, only later.
+  - **A commit keeps which commit wrote the cell it replaced**, not the
+    cell. A cell beside the tree names the one before it at once. The
+    first cell of a key since the tree's replaced whatever the tree
+    holds, and that is looked up when the cells go in, all of them in
+    key order, not one walk for each write.
+  - **Putting them in changes nothing but the tree it makes**, so the
+    store hands the cells over, a thread makes the tree, and the store
+    takes it in: whoever writes does not wait. The server keeps one
+    thread for this. It is handed cells once 8,192 wait, or once
+    nothing more is queued, and then even one: its answer does not
+    wait for the tree, and the cell goes in while the next write is on
+    its way to the disk. A decision and a stop have every cell put in
+    first; a question reads the cells where they are.
+  - **Without that thread nothing waits past its record**: the library,
+    the command line and the simulation put each record's cells in as
+    before, and a log being replayed puts in 65,536 at a time.
+
+  In that container, a server of each build in turn on a fresh log,
+  three rounds
+  ([`bench/results/2026-12-01-cells-enter-the-tree-together/`](../bench/results/2026-12-01-cells-enter-the-tree-together/)):
+
+  | | before | after |
+  |---|---|---|
+  | `SET`s sent 64 at a time from 50 clients, a second | 187,564–189,573 | 402,010–409,165 |
+  | the wait of one such write in a hundred | 24.8–25.4 ms | 15.5–15.7 ms |
+  | durable `SET`s from 256 clients, a second | 111,919–114,811 | 134,228–138,408 |
+  | from 64 clients | 97,371–101,163 | 109,830–115,607 |
+  | from one client | 11,844–12,470 | 11,905–12,358 |
+  | `GET`s sent 16 at a time from 50 clients | 1,128,668–1,138,952 | 1,044,386–1,104,362 |
+  | `GET`s from 50 clients | 332,779–338,409 | 332,226–335,570 |
+  | resident memory after 3.5 million `SET`s, KiB | 2,229,532–2,230,252 | 2,380,752–2,383,608 |
+
+  On a CI runner with four virtual processors (AMD EPYC 9V45), three
+  rounds, durable `SET`s from 8 clients went from 22,873–23,063 a
+  second to 31,990–33,069, from 64 clients from 47,037–48,508 to
+  59,666–62,054, and sent 64 at a time from 104,493–113,475 to
+  218,150–247,249. **A first form had whoever wrote put in up to 64
+  cells itself** when nothing was queued, to spare waking the thread:
+  there 8 clients got 22,512–23,529 and 64 clients 41,589–47,136,
+  less than before the change. The answer waited for the tree, and so
+  did the next write. On another runner (AMD EPYC 7763), four rounds
+  of the change as it is: one client's durable `SET`s 4,973–5,139
+  before and 5,004–5,031 after, `GET`s sent 16 at a time
+  829,876–838,574 and 814,001–830,565, no row behind.
+
+  **What it costs:**
+  - **32 bytes a cell written.** The name of a commit is 32 bytes where
+    the shared cell was a pointer: a one-key commit leaves 755 bytes
+    held where it left 723, and a key written once 346 where it took
+    314 (`--example memory_cost`, on a laptop).
+  - **`GET`s sent 16 at a time after many small writes are 2 to 8%
+    fewer** in the container. After the same writes a server restarted
+    on its log reads as fast as before, no cell is left beside the
+    tree, and a build in which whoever writes puts every cell in itself
+    reads nearly as before: it follows from two threads having made
+    the leaves. Why that costs a read was not found; one allocator
+    arena for every thread did not remove it.
+  - **A listing of keys asked for while writes pour in takes longer**:
+    it sorts the cells that wait, thousands of them, for every call.
+    With 50 clients sending 64 at a time a `SCAN` took 1.1 to 10.2 ms
+    where it took 0.7 to 3.7. A key's history took 2.1 to 26.7 ms
+    where it took 1.5 to 17.1, and at rest both cost what they did.
+    Putting every cell in before each question was tried first: a
+    history then took 24 to 49 ms, and held the writers up for it.
+    Not timed: a question that needs a whole tree while writes pour in
+    (`UMBRA.CELLS`, a diff across branches), which has the waiting
+    cells put into a copy of the tree for each call.
+  - **Without the thread a commit costs less**, not more: 3.8–3.9 µs
+    where it cost 4.4, since the cell replaced is no longer looked up
+    among the commits. A view takes 120 ns to make where it took 85.
+  - **One more thread**, woken for every group of writes.
+
+  **Opening a log got faster**, since its cells enter the tree 65,536
+  at a time: a log of three million `SET`s opened in 7.7 to 7.9 s where
+  it took 14.0, holding 7% more at its peak (2,516,132–2,516,404 KiB
+  against 2,342,584–2,352,064).
+
+  The slowest write under that load did not change (118 to 139 ms
+  before, 113 to 153 after). Counted on the first form, in five million
+  writes the bound on waiting cells, about a million, was never
+  reached: the thread came back to find 6,377 waiting at the median and
+  14,234 at most. **Look again if** the bound is reached on some
+  machine, where writes would wait for the tree as they did; and at
+  the 32 bytes, which a commit could spare by numbering commits.
 - **No hash index of current values beside the tree** (measured, not
   taken). A table that keeps its history answers a `GET` by walking the
   prolly tree; an index of current values would answer it with one
