@@ -1,0 +1,20 @@
+restarts.sh: line 15: bc: command not found
+./after.bin restart 1 open_s  gets: "1262626.25" "1247660.62" "1239157.38"
+restarts.sh: line 15: bc: command not found
+./after.bin restart 2 open_s  gets: "1237623.75" "1241465.00" "1217285.50"
+restarts.sh: line 15: bc: command not found
+./after.bin restart 3 open_s  gets: "1205545.50" "1223990.25" "1232285.88"
+restarts.sh: line 15: bc: command not found
+./after.bin restart 4 open_s  gets: "1243781.12" "1252348.12" "1249219.25"
+restarts.sh: line 15: bc: command not found
+./after.bin restart 5 open_s  gets: "1241465.00" "1261829.62" "1269841.25"
+restarts.sh: line 15: bc: command not found
+./before.bin restart 1 open_s  gets: "1252348.12" "1266624.50" "1257861.62"
+restarts.sh: line 15: bc: command not found
+./before.bin restart 2 open_s  gets: "1243781.12" "1247660.62" "1247660.62"
+restarts.sh: line 15: bc: command not found
+./before.bin restart 3 open_s  gets: "1226993.88" "1236093.88" "1241465.00"
+restarts.sh: line 15: bc: command not found
+./before.bin restart 4 open_s  gets: "1246882.88" "1245330.00" "1243008.12"
+restarts.sh: line 15: bc: command not found
+./before.bin restart 5 open_s  gets: "1231527.12" "1260239.38" "1244555.12"
