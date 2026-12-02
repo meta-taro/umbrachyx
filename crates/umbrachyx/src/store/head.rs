@@ -159,7 +159,7 @@ impl Head {
 
     /// Holds the cells `info` wrote beside the tree.
     pub(super) fn wait(&mut self, cells: Vec<(Bytes, Bytes)>, info: Option<&Arc<CommitInfo>>) {
-        for written in info.iter().flat_map(|info| &info.written) {
+        for written in info.iter().flat_map(|info| info.history_cells()) {
             if let (None, Some(info)) = (written.before.get(), info) {
                 self.waiting
                     .firsts

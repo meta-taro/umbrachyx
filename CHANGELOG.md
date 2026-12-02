@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **A commit is held in 64 bytes less.** It fits the allocator's
+  256-byte class where it took one of 320. After three and a half
+  million `SET`s a server held 8.8% less, 2,228,812–2,241,616 KiB where
+  it held 2,448,416–2,458,140
+  (`bench/results/2026-12-02-a-commit-in-fewer-bytes/`).
 - **Writes to a table that keeps its history are faster, sent many at
   a time about twice.** The cells commits write now wait beside the
   tree and enter it together, put in by a thread kept for that, where

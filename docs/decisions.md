@@ -742,7 +742,8 @@ checker to hold the shared secret that mints tokens.
   - **32 bytes a cell written.** The name of a commit is 32 bytes where
     the shared cell was a pointer: a one-key commit leaves 755 bytes
     held where it left 723, and a key written once 346 where it took
-    314 (`--example memory_cost`, on a laptop).
+    314 (`--example memory_cost`, on a laptop). Given back another way
+    on 2026-12-02 (see "A commit fits the allocator's 256-byte class").
   - **`GET`s sent 16 at a time after many small writes are 2 to 8%
     fewer** in the container. After the same writes a server restarted
     on its log reads as fast as before, no cell is left beside the
@@ -777,6 +778,24 @@ checker to hold the shared secret that mints tokens.
   14,234 at most. **Look again if** the bound is reached on some
   machine, where writes would wait for the tree as they did; and at
   the 32 bytes, which a commit could spare by numbering commits.
+- **A commit fits the allocator's 256-byte class** (2026-12-02). A
+  commit kept the cells it wrote in two vectors, 24 bytes each; they
+  are one boxed slice now, 16 bytes, and where the latest-value cells
+  start, a `u32` that fits in the padding after the ids. That brings a
+  commit from 264 bytes to 232, and with the counts `Arc` keeps, from
+  280 to 248: jemalloc serves it from its 256-byte class where it took
+  one of 320. A server held 8.8% less after three and a half million
+  `SET`s, 2,228,812–2,241,616 KiB where it held 2,448,416–2,458,140,
+  about as much as before cells entered the tree together
+  ([`bench/results/2026-12-02-a-commit-in-fewer-bytes/`](../bench/results/2026-12-02-a-commit-in-fewer-bytes/)).
+  A test fails if the commit outgrows the class again.
+
+  **Not taken:** making the 32-byte name of the commit a cell replaced
+  smaller. A cell a commit wrote is 80 bytes; packing the field brings
+  it to 72, which the allocator still serves from its 80-byte class.
+  Numbering commits brings it to 64, but finding a commit by its
+  number takes a table of 8 to 16 bytes a commit, about what it saves
+  for a commit of one key.
 - **No hash index of current values beside the tree** (measured, not
   taken). A table that keeps its history answers a `GET` by walking the
   prolly tree; an index of current values would answer it with one

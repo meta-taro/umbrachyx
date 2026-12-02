@@ -122,7 +122,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
     /// What one commit changed, from its cells and the cells they replaced:
     /// the same as the diff of its parent's tree and its own.
     fn written_changes(&self, info: &CommitInfo) -> Vec<ValueChange> {
-        info.written
+        info.history_cells()
             .iter()
             .filter_map(|written| {
                 let before = self
@@ -150,7 +150,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
         let mut ends: BTreeMap<&Bytes, (Option<Bytes>, &Bytes)> = BTreeMap::new();
         let mut info = end;
         for _ in 0..between {
-            for written in &info.written {
+            for written in info.history_cells() {
                 ends.entry(&written.key).or_insert((None, &written.cell)).0 =
                     self.replaced(info, written);
             }
