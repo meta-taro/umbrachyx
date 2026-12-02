@@ -16,6 +16,13 @@
 //! to the disk. On a CI runner eight clients got 32,000 to 33,000
 //! durable writes a second this way and 22,500 to 23,500 with up to 64
 //! cells put in by the writer.
+//!
+//! The thread hands itself the cells written meanwhile only when nothing
+//! is queued: a commit queued is written by somebody, who hands them
+//! over after it. So cells stay beside the tree of a store at rest only
+//! while a commit sent and never waited for is queued, and go in once
+//! the next writer or question writes it. The server's writing thread
+//! writes whatever is queued, so a server at rest has none.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};

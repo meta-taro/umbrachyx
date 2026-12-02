@@ -50,6 +50,8 @@ use crate::log::record::{commit_len, edits_len};
 use crate::log::{Edit, LogError, Storage};
 
 mod copies;
+#[cfg(test)]
+mod tests;
 mod tree;
 mod turns;
 
@@ -127,6 +129,9 @@ trait Engine: Send + Sync {
     fn should_sync_puts_now(&self) -> bool;
     /// Whether the log refused puts that were already answered.
     fn lost_answered_puts(&self) -> bool;
+    /// Whether any cell is beside a tree, waiting or handed over.
+    #[cfg(test)]
+    fn has_cells_beside_the_trees(&self) -> bool;
 }
 
 struct Core<S: Storage, C: Clock> {
@@ -564,6 +569,13 @@ where
 
     fn lost_answered_puts(&self) -> bool {
         self.lost_answered_puts.load(Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    fn has_cells_beside_the_trees(&self) -> bool {
+        lock(&self.store)
+            .as_ref()
+            .is_some_and(|store| store.cells_waiting() > 0 || store.has_cells_entering())
     }
 }
 
