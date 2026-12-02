@@ -59,6 +59,7 @@ mod siv;
 mod tables;
 mod unsynced;
 mod view;
+mod waiting;
 
 use head::Head;
 pub use head::{Entered, Entering};
@@ -508,6 +509,8 @@ pub struct Store<S: Storage, C: Clock> {
     rejections: BTreeMap<String, Rejection>,
     /// Every approval and rejection, oldest first.
     decisions: Vec<Decision>,
+    /// Per branch, what its waiting change is, kept as commits come in.
+    waiting: waiting::Waiting,
     /// The values of tables that keep no history: one map, the same for
     /// every branch, shared with the views that read it.
     plain: Arc<plain::PlainMap>,
@@ -628,6 +631,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
             erased_through: None,
             tables: Tables::default(),
             rejections: BTreeMap::new(),
+            waiting: waiting::Waiting::default(),
             decisions: Vec::new(),
             plain: Arc::new(plain::PlainMap::new()),
             unsynced: unsynced::Unsynced::default(),
@@ -1423,6 +1427,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
                 if self.branches.insert(branch.name.clone(), from).is_some() {
                     return Err(StoreError::BranchExists(branch.name.clone()));
                 }
+                self.waiting.branched(&branch.name, &branch.from);
                 Ok(Vec::new())
             }
             Record::Commit(commit) => {
@@ -1592,6 +1597,12 @@ impl<S: Storage, C: Clock> Store<S, C> {
                 time: commit.time,
             });
         }
+        let main_head = self.branches.get(MAIN_BRANCH).and_then(|head| head.commit);
+        let heads = self
+            .branches
+            .iter()
+            .map(|(name, head)| (name.as_str(), head.commit));
+        self.waiting.committed(&info, main_head, heads);
         self.commits.insert(id, info);
         self.last_time = self.last_time.max(commit.time);
         Ok(id)

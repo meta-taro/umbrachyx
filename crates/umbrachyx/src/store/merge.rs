@@ -224,12 +224,25 @@ impl<S: Storage, C: Clock> Store<S, C> {
             return Ok(MergePlan::UpToDate);
         }
         let base = ours.and_then(|ours| self.merge_base(ours, theirs));
+        let changes = self.changes(base.as_ref(), Some(&theirs))?;
+        Ok(self.plan_with(into, from, theirs, changes))
+    }
+
+    /// The merge of `from`, at `theirs`, into `into`, given what `from`
+    /// changed since they last shared a commit.
+    pub(super) fn plan_with(
+        &self,
+        into: &str,
+        from: &str,
+        theirs: CommitId,
+        changes: Vec<ValueChange>,
+    ) -> MergePlan {
         // What `into` did to a key since the base is read off its head: it
         // changed the key if the value there is no longer the base's. So a
         // merge costs what `from` changed, however far `into` has moved.
         let ours_now = &self.branches[into];
         let (mut edits, mut conflicts) = self.merge_latest(into, from);
-        for change in self.changes(base.as_ref(), Some(&theirs))? {
+        for change in changes {
             let ours = live_value(ours_now, &change.key);
             if ours == change.before {
                 edits.push(edit_to(&change.key, change.after.as_ref()));
@@ -244,9 +257,9 @@ impl<S: Storage, C: Clock> Store<S, C> {
         }
         if !conflicts.is_empty() {
             conflicts.sort_by(|a, b| a.key.cmp(&b.key));
-            return Ok(MergePlan::Conflicts(conflicts));
+            return MergePlan::Conflicts(conflicts);
         }
-        Ok(MergePlan::Edits { edits, theirs })
+        MergePlan::Edits { edits, theirs }
     }
 
     /// Writes to `branch` the opposite of what `commit` changed, if none of

@@ -8,9 +8,11 @@
 //! from another starts at the same head, and is a change of its own. Who may approve is decided before the store is asked,
 //! by the caller's capability token.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashSet};
 
 use super::merge::MergePlan;
+use super::waiting::{Change, Own};
 use super::{
     Clock, CommitId, Conflict, Decision, MAIN_BRANCH, NotWaiting, Provenance, Rejection, Storage,
     Store, StoreError,
@@ -55,14 +57,44 @@ pub enum Approved {
 impl<S: Storage, C: Clock> Store<S, C> {
     /// Every change waiting, by branch name.
     pub fn pending(&self) -> Result<Vec<PendingChange>, StoreError> {
+        self.pending_with(Walk::WhenNotKept)
+    }
+
+    /// [`Store::pending`], every branch's line walked: what the kept
+    /// changes must agree with.
+    #[cfg(test)]
+    pub(super) fn pending_by_walking(&self) -> Result<Vec<PendingChange>, StoreError> {
+        self.pending_with(Walk::Always)
+    }
+
+    fn pending_with(&self, walk: Walk) -> Result<Vec<PendingChange>, StoreError> {
         self.check_keeps_history()?;
         let main = self.head(MAIN_BRANCH);
-        let on_main = main.map(|main| self.ancestors(main)).unwrap_or_default();
+        // `main`'s whole history, gathered only if a line is walked.
+        let on_main = OnceCell::new();
+        let on_main =
+            || on_main.get_or_init(|| main.map(|main| self.ancestors(main)).unwrap_or_default());
         let mut changes = Vec::new();
-        for branch in self.branches.keys() {
-            if let Some(change) = self.change_on(branch, main, &on_main)? {
-                changes.push(change);
+        for branch in self.branches.keys().filter(|branch| *branch != MAIN_BRANCH) {
+            let Some(head) = self.head(branch) else {
+                continue;
+            };
+            let own = match (walk, self.waiting.of(branch)) {
+                (Walk::WhenNotKept, Own::None) => continue,
+                (Walk::WhenNotKept, Own::Known(change)) => OwnCommits {
+                    first: change.first,
+                    authors: change.authors.clone(),
+                    base: change.base,
+                },
+                _ => match self.walked(branch, head, main, on_main()) {
+                    Some(own) => own,
+                    None => continue,
+                },
+            };
+            if self.is_rejected_at(branch, &head) {
+                continue;
             }
+            changes.push(self.change_on(branch, head, main, own)?);
         }
         Ok(changes)
     }
@@ -76,7 +108,14 @@ impl<S: Storage, C: Clock> Store<S, C> {
         provenance: Provenance,
     ) -> Result<Approved, StoreError> {
         self.require_waiting(branch, head)?;
-        match self.merge_plan(MAIN_BRANCH, branch)? {
+        let plan = match self.kept(branch, head) {
+            Some(own) => {
+                let changes = self.changes(own.base.as_ref(), Some(head))?;
+                self.plan_with(MAIN_BRANCH, branch, *head, changes)
+            }
+            None => self.merge_plan(MAIN_BRANCH, branch)?,
+        };
+        match plan {
             MergePlan::UpToDate => Err(StoreError::NotWaiting(*head, NotWaiting::Decided)),
             MergePlan::Conflicts(conflicts) => Ok(Approved::Conflicts(
                 conflicts
@@ -120,9 +159,12 @@ impl<S: Storage, C: Clock> Store<S, C> {
     /// `main`, so a caller can check each against who may approve it.
     pub fn change_keys(&self, branch: &str, head: &CommitId) -> Result<Vec<Bytes>, StoreError> {
         self.require_waiting(branch, head)?;
-        let base = self
-            .head(MAIN_BRANCH)
-            .and_then(|main| self.merge_base(main, *head));
+        let base = match self.kept(branch, head) {
+            Some(own) => own.base,
+            None => self
+                .head(MAIN_BRANCH)
+                .and_then(|main| self.merge_base(main, *head)),
+        };
         Ok(self
             .diff(base.as_ref(), Some(head))?
             .into_iter()
@@ -144,6 +186,9 @@ impl<S: Storage, C: Clock> Store<S, C> {
     /// not: decided, moved on since, or never there.
     fn require_waiting(&self, branch: &str, head: &CommitId) -> Result<(), StoreError> {
         self.require_branch(branch)?;
+        if self.kept(branch, head).is_some() && !self.is_rejected_at(branch, head) {
+            return Ok(());
+        }
         let main = self.head(MAIN_BRANCH);
         let on_main = main.map(|main| self.ancestors(main)).unwrap_or_default();
         let current = self.head(branch);
@@ -165,64 +210,106 @@ impl<S: Storage, C: Clock> Store<S, C> {
         Err(StoreError::NotWaiting(*head, why))
     }
 
-    fn is_waiting(&self, branch: &str, head: &CommitId, on_main: &HashSet<CommitId>) -> bool {
-        !on_main.contains(head)
-            && !self
-                .rejections
-                .get(branch)
-                .is_some_and(|rejection| rejection.head == *head)
+    /// The change kept for `branch`, if its head is still `head`.
+    fn kept(&self, branch: &str, head: &CommitId) -> Option<&Change> {
+        match self.waiting.of(branch) {
+            Own::Known(change) if self.head(branch) == Some(*head) => Some(change),
+            _ => None,
+        }
     }
 
-    fn change_on(
+    fn is_rejected_at(&self, branch: &str, head: &CommitId) -> bool {
+        self.rejections
+            .get(branch)
+            .is_some_and(|rejection| rejection.head == *head)
+    }
+
+    /// The own commits of `branch`, at `head`, found by walking its line
+    /// back to the first commit `main` has; `None` if `head` is one.
+    fn walked(
         &self,
         branch: &str,
+        head: CommitId,
         main: Option<CommitId>,
         on_main: &HashSet<CommitId>,
-    ) -> Result<Option<PendingChange>, StoreError> {
-        if branch == MAIN_BRANCH {
-            return Ok(None);
-        }
-        let Some(head) = self.head(branch) else {
-            return Ok(None);
-        };
-        if !self.is_waiting(branch, &head, on_main) {
-            return Ok(None);
+    ) -> Option<OwnCommits> {
+        if on_main.contains(&head) {
+            return None;
         }
         let own: Vec<_> = self
             .log(branch)
             .into_iter()
             .take_while(|commit| !on_main.contains(&commit.id))
             .collect();
-        let (Some(newest), Some(oldest)) = (own.first(), own.last()) else {
-            return Ok(None);
-        };
+        let oldest = own.last()?;
         let mut authors: Vec<String> = Vec::new();
         for commit in own.iter().rev() {
             if !authors.contains(&commit.provenance.who) {
                 authors.push(commit.provenance.who.clone());
             }
         }
-        let base = main.and_then(|main| self.merge_base(main, head));
+        Some(OwnCommits {
+            first: oldest.time,
+            authors,
+            base: main.and_then(|main| self.merge_base(main, head)),
+        })
+    }
+
+    fn change_on(
+        &self,
+        branch: &str,
+        head: CommitId,
+        main: Option<CommitId>,
+        own: OwnCommits,
+    ) -> Result<PendingChange, StoreError> {
+        let newest = self
+            .commits
+            .get(&head)
+            .ok_or(StoreError::UnknownCommit(head))?;
+        let base = own.base;
+        // The same changes give the tables and the conflicts, so they are
+        // found once.
+        let changes = self.changes(base.as_ref(), Some(&head))?;
+        let latest = self
+            .latest_changes(base.as_ref(), Some(&head))
+            .unwrap_or_default();
         let mut tables = BTreeMap::new();
-        for change in self.diff(base.as_ref(), Some(&head))? {
+        for change in changes.iter().chain(&latest) {
             *tables.entry(first_part(&change.key).to_vec()).or_insert(0) += 1;
         }
-        Ok(Some(PendingChange {
+        let conflicts = matches!(
+            self.plan_with(MAIN_BRANCH, branch, head, changes),
+            MergePlan::Conflicts(_)
+        );
+        Ok(PendingChange {
             branch: branch.to_owned(),
             head,
             base,
-            authors,
+            authors: own.authors,
             why: newest.provenance.why.clone(),
-            first: oldest.time,
+            first: own.first,
             last: newest.time,
             tables,
             main_moved: main != base,
-            conflicts: matches!(
-                self.merge_plan(MAIN_BRANCH, branch)?,
-                MergePlan::Conflicts(_)
-            ),
-        }))
+            conflicts,
+        })
     }
+}
+
+/// Whether a list of changes walks each branch's line.
+#[derive(Clone, Copy)]
+enum Walk {
+    /// Only where the store did not keep the change as commits came in.
+    WhenNotKept,
+    #[cfg(test)]
+    Always,
+}
+
+/// What a list of changes shows of a branch's own commits.
+struct OwnCommits {
+    first: u64,
+    authors: Vec<String>,
+    base: Option<CommitId>,
 }
 
 /// The table a key is in: its part before the first `/`, or all of it.

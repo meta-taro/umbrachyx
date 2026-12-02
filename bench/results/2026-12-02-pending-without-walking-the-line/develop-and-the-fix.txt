@@ -1,0 +1,30 @@
+./names.bin commits=100000 pending: 82094us/1809853B 83219us/1809853B branches: 986us/141B
+./names.bin commits=1000000 pending: 907010us/12012796B 857369us/12012796B branches: 961us/141B
+./names.bin commits=5000000 pending: 3365999us/18874741B 3282916us/18874741B branches: 1002us/141B
+./kept.bin commits=100000 pending: 52406us/1809511B 48532us/1809511B branches: 967us/141B
+./kept.bin commits=1000000 pending: 395239us/12004683B 345780us/12004683B branches: 963us/141B
+./kept.bin commits=5000000 pending: 616582us/18872537B 622708us/18872537B branches: 1054us/141B
+./names.bin commits=100000 pending: 95955us/1809606B 91093us/1809606B branches: 1081us/141B
+./names.bin commits=1000000 pending: 913166us/12013594B 842972us/12013594B branches: 910us/141B
+./names.bin commits=5000000 pending: 3265441us/18874038B 3496400us/18874038B branches: 985us/141B
+./kept.bin commits=100000 pending: 47323us/1807744B 46744us/1807744B branches: 950us/141B
+./kept.bin commits=1000000 pending: 398172us/12010383B 375648us/12010383B branches: 927us/141B
+./kept.bin commits=5000000 pending: 683712us/18871701B 653077us/18871701B branches: 960us/141B
+./names.bin commits=100000 pending: 84623us/1808390B 85682us/1808390B branches: 961us/141B
+./names.bin commits=1000000 pending: 902987us/12010098B 862122us/12010098B branches: 941us/141B
+./names.bin commits=5000000 pending: 3262808us/18869630B 3203911us/18869630B branches: 935us/141B
+./kept.bin commits=100000 pending: 46961us/1808200B 47724us/1808200B branches: 925us/141B
+./kept.bin commits=1000000 pending: 418741us/12012739B 387158us/12012739B branches: 980us/141B
+./kept.bin commits=5000000 pending: 666299us/18871625B 646386us/18871625B branches: 920us/141B
+./names.bin writing pending:  1132999us/12010820B 1173313us/12010820B 1333480us/12010820B
+./names.bin rps,p50,p99,max ms: "233726.77","7.551","18.335","1204.223"
+./kept.bin writing pending:  558814us/15138144B 592729us/15693115B 549598us/16217914B
+./kept.bin rps,p50,p99,max ms: "312012.50","7.655","20.239","384.511"
+./names.bin writing pending:  1357305us/15158227B 1465612us/15826438B 1678231us/16269556B
+./names.bin rps,p50,p99,max ms: "223613.59","7.575","20.319","1376.255"
+./kept.bin writing pending:  542246us/14709808B 541542us/15301354B 557193us/15891988B
+./kept.bin rps,p50,p99,max ms: "301841.25","7.959","19.935","373.503"
+./names.bin writing pending:  1326198us/15036931B 1427664us/15706947B 1670617us/16152820B
+./names.bin rps,p50,p99,max ms: "220482.86","7.735","19.007","1388.543"
+./kept.bin writing pending:  605160us/15036019B 551353us/15578507B 716892us/16067339B
+./kept.bin rps,p50,p99,max ms: "297973.78","7.839","18.895","483.071"
