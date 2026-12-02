@@ -1354,25 +1354,29 @@ impl<S: Storage, C: Clock> Store<S, C> {
             None => (name, 0),
         };
         if self.branches.contains_key(branch) {
-            let line = self.log(branch);
-            return line
-                .get(back)
-                .map(|info| info.id)
-                .ok_or_else(|| StoreError::TooFarBack {
+            // Only as far back as named: a branch's line can hold
+            // millions of commits, and the question holds the writers.
+            let line = self.log_up_to(branch, back.saturating_add(1));
+            return match line.get(back) {
+                Some(info) => Ok(info.id),
+                None => Err(StoreError::TooFarBack {
                     name: name.to_owned(),
                     branch: branch.to_owned(),
-                    commits: line.len(),
-                });
+                    commits: self.log(branch).len(),
+                }),
+            };
         }
         let prefix = name.to_ascii_lowercase();
         let is_hex = prefix.len() >= MIN_ID_PREFIX && prefix.bytes().all(|b| b.is_ascii_hexdigit());
         if !is_hex {
             return Err(StoreError::UnknownName(name.to_owned()));
         }
+        // Compared a digit at a time, not spelled out: every commit is
+        // looked at, and spelling each id took seconds for millions.
         let mut found = self
             .commits
             .keys()
-            .filter(|id| hex(id).starts_with(&prefix));
+            .filter(|id| starts_with_hex(id, prefix.as_bytes()));
         match (found.next(), found.next()) {
             (Some(id), None) => Ok(*id),
             (Some(_), Some(_)) => Err(StoreError::AmbiguousName(name.to_owned())),
@@ -1880,6 +1884,18 @@ fn commit_id(parent: Option<CommitId>, commit: &Commit) -> CommitId {
 /// The first bytes of a commit id, in hex: enough to name it in practice.
 pub fn short(id: &CommitId) -> String {
     hex(id)[..12].to_owned()
+}
+
+/// Whether `id` spelled in lowercase hex starts with `digits`, which are
+/// lowercase hex digits.
+fn starts_with_hex(id: &CommitId, digits: &[u8]) -> bool {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    digits.len() <= id.len() * 2
+        && digits.iter().enumerate().all(|(at, digit)| {
+            let byte = id[at / 2];
+            let nibble = if at % 2 == 0 { byte >> 4 } else { byte & 0x0f };
+            HEX[usize::from(nibble)] == *digit
+        })
 }
 
 pub fn hex(id: &CommitId) -> String {
