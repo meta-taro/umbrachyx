@@ -79,7 +79,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
         }
         let info = self.commits.get(to?)?;
         let is_parent = from.is_some_and(|from| info.parent == Some(*from));
-        (is_parent && info.branch != MAIN_BRANCH).then(|| written_changes(&info.latest_written))
+        (is_parent && info.branch != MAIN_BRANCH).then(|| written_changes(info.latest_cells()))
     }
 
     /// The latest-value map at `commit`, known only at a branch head.
@@ -161,7 +161,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
                 break;
             };
             // Walking back, the oldest write of a key is seen last.
-            for written in &info.latest_written {
+            for written in info.latest_cells() {
                 if settled.contains(&written.key) {
                     continue;
                 }

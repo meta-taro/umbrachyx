@@ -216,12 +216,14 @@ pub struct CommitInfo {
     /// commits on one line, the one with fewer is the earlier.
     depth: u64,
     /// The cells this commit wrote to tables that keep their history,
-    /// sorted by key.
-    written: Vec<Written>,
-    /// The cells it wrote to latest-value tables, sorted by key: kept off
-    /// `main` only, so a merge can tell what a branch changed. On `main`
-    /// such a table keeps no past.
-    latest_written: Vec<Written>,
+    /// sorted by key, then the ones it wrote to latest-value tables,
+    /// sorted by key: kept off `main` only, so a merge can tell what a
+    /// branch changed. On `main` such a table keeps no past. One slice
+    /// and where the second part starts, not two vectors: 24 bytes
+    /// less, which brings a commit with the count `Arc` keeps from 280
+    /// bytes to 248, within the allocator's 256-byte class, not its 320.
+    cells: Box<[Written]>,
+    latest_from: u32,
 }
 
 /// A cell a commit wrote, and what it replaced on its branch.
@@ -259,11 +261,24 @@ impl Written {
 }
 
 impl CommitInfo {
+    /// The cells this commit wrote to tables that keep their history,
+    /// sorted by key.
+    fn history_cells(&self) -> &[Written] {
+        &self.cells[..self.latest_from as usize]
+    }
+
+    /// The cells it wrote to latest-value tables off `main`, sorted by
+    /// key.
+    fn latest_cells(&self) -> &[Written] {
+        &self.cells[self.latest_from as usize..]
+    }
+
     fn written(&self, key: &[u8]) -> Option<&Written> {
-        self.written
+        let written = self.history_cells();
+        written
             .binary_search_by(|written| (*written.key).cmp(key))
             .ok()
-            .map(|index| &self.written[index])
+            .map(|index| &written[index])
     }
 }
 
@@ -1266,7 +1281,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
         let mut latest: BTreeMap<Bytes, Bytes> = BTreeMap::new();
         let mut next = Some(commit);
         while let Some(info) = next {
-            for written in &info.written {
+            for written in info.history_cells() {
                 latest
                     .entry(written.key.clone())
                     .or_insert_with(|| written.cell.clone());
@@ -1289,7 +1304,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
             if info.id == at.id {
                 break;
             }
-            for written in &info.written {
+            for written in info.history_cells() {
                 before.insert(written.key.clone(), self.replaced(info, written));
             }
             next = info.parent;
@@ -1378,10 +1393,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
     /// this to check that a latest-value table on `main` keeps none.
     #[doc(hidden)]
     pub fn cells_kept(&self) -> usize {
-        self.commits
-            .values()
-            .map(|info| info.written.len() + info.latest_written.len())
-            .sum()
+        self.commits.values().map(|info| info.cells.len()).sum()
     }
 
     fn require_branch(&self, name: &str) -> Result<(), StoreError> {
@@ -1551,8 +1563,9 @@ impl<S: Storage, C: Clock> Store<S, C> {
                 approved_by: commit.approved_by.clone(),
             },
             time: commit.time,
-            written,
-            latest_written,
+            latest_from: u32::try_from(written.len())
+                .expect("a record holds fewer cells than a u32 counts"),
+            cells: written.into_iter().chain(latest_written).collect(),
         };
         let info = Arc::new(info);
         head.wait(cells, Some(&info));
@@ -1946,4 +1959,24 @@ fn keys_lacked(
         }
     }
     Ok(missing)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CommitInfo;
+
+    /// What `Arc` keeps in front of the value: its two counts.
+    const ARC_COUNTS: usize = 16;
+    /// The allocator's size class a commit is meant to fit; the next is
+    /// 320, a quarter more for every commit the store holds.
+    const COMMIT_CLASS: usize = 256;
+
+    #[test]
+    fn a_commit_with_its_counts_fits_the_allocators_256_byte_class() {
+        assert!(
+            std::mem::size_of::<CommitInfo>() + ARC_COUNTS <= COMMIT_CLASS,
+            "a commit takes {} bytes",
+            std::mem::size_of::<CommitInfo>()
+        );
+    }
 }

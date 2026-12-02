@@ -1,0 +1,8 @@
+./after.bin served the writes: "1252348.12" "1163467.12"
+./after.bin restarted: "1218026.88" "1220256.25"
+./smaller.bin served the writes: "1179245.25" "1224739.75"
+./smaller.bin restarted: "1240694.75" "1250000.00"
+./after.bin served the writes: "1182732.12" "1169590.62"
+./after.bin restarted: "1243008.12" "1233806.25"
+./smaller.bin served the writes: "1140901.25" "1154068.12"
+./smaller.bin restarted: "1147446.88" "1227747.12"
