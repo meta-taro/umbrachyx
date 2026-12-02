@@ -12,8 +12,9 @@
   22,873–23,063 a second to 31,990–33,069, from 64 clients from
   47,037–48,508 to 59,666–62,054, and sent 64 at a time from
   104,493–113,475 to 218,150–247,249. It costs 32 bytes a write (755
-  held where 723 were), 2 to 8% of `GET`s sent 16 at a time after many
-  small writes (in a Linux container), and a `SCAN` asked for while
+  held where 723 were), 1 to 8% of `GET`s sent 16 at a time after many
+  small writes (in Linux containers; 1.3% in six rounds measured
+  again), and a `SCAN` asked for while
   writes pour in takes up to 10 ms where it took up to 4. A log of
   three million `SET`s opens in 7.7 to 7.9 s where it took 14.0
   (`bench/results/2026-12-01-cells-enter-the-tree-together/`).

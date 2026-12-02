@@ -749,7 +749,11 @@ checker to hold the shared secret that mints tokens.
     tree, and a build in which whoever writes puts every cell in itself
     reads nearly as before: it follows from two threads having made
     the leaves. Why that costs a read was not found; one allocator
-    arena for every thread did not remove it.
+    arena for every thread did not remove it. Measured again on
+    2026-12-02 in a container made afresh, six rounds, the change read
+    1.3% fewer on average (1,135,718–1,226,994 a second against
+    1,181,335–1,222,494), the ranges overlapping
+    ([`bench/results/2026-12-02-gets-after-writes-again/`](../bench/results/2026-12-02-gets-after-writes-again/)).
   - **A listing of keys asked for while writes pour in takes longer**:
     it sorts the cells that wait, thousands of them, for every call.
     With 50 clients sending 64 at a time a `SCAN` took 1.1 to 10.2 ms
