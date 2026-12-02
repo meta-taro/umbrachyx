@@ -762,9 +762,11 @@ checker to hold the shared secret that mints tokens.
     where it took 1.5 to 17.1, and at rest both cost what they did.
     Putting every cell in before each question was tried first: a
     history then took 24 to 49 ms, and held the writers up for it.
-    Not timed: a question that needs a whole tree while writes pour in
-    (`UMBRA.CELLS`, a diff across branches), which has the waiting
-    cells put into a copy of the tree for each call.
+    A first page of `UMBRA.CELLS`, which needs the whole tree and has
+    the waiting cells put into a copy of it, took 22.8 to 42.0 ms
+    while writes poured in where it took 5.6 to 22.4, and the same at
+    rest (timed on 2026-12-02,
+    [`bench/results/2026-12-02-whole-tree-questions-while-writing/`](../bench/results/2026-12-02-whole-tree-questions-while-writing/)).
   - **Without the thread a commit costs less**, not more: 3.8–3.9 µs
     where it cost 4.4, since the cell replaced is no longer looked up
     among the commits. A view takes 120 ns to make where it took 85.
@@ -800,6 +802,23 @@ checker to hold the shared secret that mints tokens.
   Numbering commits brings it to 64, but finding a commit by its
   number takes a table of 8 to 16 bytes a commit, about what it saves
   for a commit of one key.
+- **A branch named as a commit is found without walking its line**
+  (2026-12-02). Naming a commit by its branch, as `UMBRA.DIFF <from>
+  bench` does, listed every commit on the branch's line and took the
+  first; `bench~n` took the n-th. A question holds the writers, so with
+  five million commits on the branch an empty diff took about 4 s and
+  every write waited for it. The walk now goes only as far back as the
+  name asks, and the whole line is counted only to say how far it goes
+  when the name goes past it. Naming a commit by the start of its id
+  still looks at every commit, now a digit at a time instead of
+  spelling each id out. In a Linux container with 2 processors, that
+  empty diff took 23 to 26 ms where it took 3.9 to 4.2 s; asked five
+  times while 50 clients sent `SET`s 64 at a time, the slowest write
+  was 157 to 164 ms where it was 1.9 to 2.0 s
+  ([`bench/results/2026-12-02-whole-tree-questions-while-writing/`](../bench/results/2026-12-02-whole-tree-questions-while-writing/)).
+  **Look again if** the start of an id is asked for often on a store of
+  millions of commits: an index of ids in order would find it at once,
+  for more memory a commit.
 - **No hash index of current values beside the tree** (measured, not
   taken). A table that keeps its history answers a `GET` by walking the
   prolly tree; an index of current values would answer it with one

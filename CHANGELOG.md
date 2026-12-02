@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Naming a commit by its branch no longer walks the branch.** A
+  diff to `bench`, or from `bench~3`, listed every commit on the
+  branch first, and held every write meanwhile: with five million
+  commits an empty `UMBRA.DIFF` took about 4 s, and now 23 to 26 ms.
+  Asked while writes pour in, the slowest write went from 1.9–2.0 s to
+  157–164 ms
+  (`bench/results/2026-12-02-whole-tree-questions-while-writing/`).
 - **A commit is held in 64 bytes less.** It fits the allocator's
   256-byte class where it took one of 320. After three and a half
   million `SET`s a server held 8.8% less, 2,228,812–2,241,616 KiB where
