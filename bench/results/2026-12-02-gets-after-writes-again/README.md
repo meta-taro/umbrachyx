@@ -33,10 +33,11 @@ this virtual machine, so only rates were taken.
 | after | 1,135,718–1,226,994 (mean 1,185,484) | 973,236–1,245,330 (mean 1,176,468) |
 
 - **After the writes the change reads 1.3% fewer on average, and the
-  ranges overlap.** In the second three rounds every run of `after`
-  (1,182,033–1,193,317) was below every run of `before` but one
-  (1,186,943–1,222,494): a difference of about 1% may be there; the 2
-  to 8% of the first measurement is not.
+  ranges overlap.** In the second three rounds the six runs of
+  `after` (1,182,033–1,193,317) lay together at the bottom of the six
+  of `before` (1,186,943–1,222,494), two of which were lower than the
+  fastest of `after`: a difference of about 1% may be there; the 2 to
+  8% of the first measurement is not.
 - **After a restart `after` was slower twice**, 1,011,122 and 973,236,
   each the first run after a restart; the second run of the same
   server read 1,157,407 and 1,104,362, and the other four restarts of
