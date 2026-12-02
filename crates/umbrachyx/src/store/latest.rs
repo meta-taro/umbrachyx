@@ -99,11 +99,18 @@ impl<S: Storage, C: Clock> Store<S, C> {
     /// `main`.
     pub(super) fn merge_latest(&self, into: &str, from: &str) -> (Vec<Edit>, Vec<Conflict>) {
         let (ours, theirs) = (&self.branches[into], &self.branches[from]);
-        let ours_started = self.started(into, ours.commit, theirs.commit);
-        let theirs_started = self.started(from, theirs.commit, ours.commit);
+        let differing = map_changes(&ours.latest, &theirs.latest);
         let mut edits = Vec::new();
         let mut conflicts = Vec::new();
-        for change in map_changes(&ours.latest, &theirs.latest) {
+        // Where keys started is found by walking each side's own line, so it
+        // is looked for only when some key differs: a branch of millions of
+        // commits that wrote no latest-value key is not walked.
+        if differing.is_empty() {
+            return (edits, conflicts);
+        }
+        let ours_started = self.started(into, ours.commit, theirs.commit);
+        let theirs_started = self.started(from, theirs.commit, ours.commit);
+        for change in differing {
             let ValueChange {
                 key,
                 before: now_ours,

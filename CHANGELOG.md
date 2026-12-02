@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Listing the changes waiting no longer walks each branch.**
+  `UMBRA.PENDING` walked every commit on a branch to say who wrote its
+  change, and held every write meanwhile: with five million commits on
+  a branch it took 3.2–3.5 s, and now 616–684 ms; asked while writes
+  pour in, the slowest write went from 1.2–1.4 s to 374–483 ms.
+  Approving and rejecting a change no longer walk it either
+  (`bench/results/2026-12-02-pending-without-walking-the-line/`).
 - **Naming a commit by its branch no longer walks the branch.** A
   diff to `bench`, or from `bench~3`, listed every commit on the
   branch first, and held every write meanwhile: with five million

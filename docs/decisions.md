@@ -819,6 +819,30 @@ checker to hold the shared secret that mints tokens.
   **Look again if** the start of an id is asked for often on a store of
   millions of commits: an index of ids in order would find it at once,
   for more memory a commit.
+- **Each branch keeps what its waiting change is as commits come in**
+  (2026-12-02). Listing the changes waiting walked every commit on each
+  branch back to `main` to find who wrote them and when the first was
+  made, and checking each for conflicts walked it once more; a question
+  holds the writers, so on a branch of five million commits every write
+  waited over 3 s. Each branch now keeps the first commit's time, the
+  authors, and the latest commit it shares with `main`, and a commit
+  adds itself. That is kept for the usual shapes only: commits written
+  to the branch, `main` taken in at its head, and the branch's head
+  merged into `main`. After any other merge, a branch whose line holds
+  another branch's commits is walked as before, until `main` takes its
+  head in; a test checks over random histories that what is kept is
+  what the walk finds. In a Linux container with 2 processors, the
+  list took 616 to 684 ms at five million commits where it took 3.2 to
+  3.5 s, and asked while writes poured in the slowest write was 374 to
+  483 ms where it was 1.2 to 1.4 s
+  ([`bench/results/2026-12-02-pending-without-walking-the-line/`](../bench/results/2026-12-02-pending-without-walking-the-line/)).
+  Answering the question outside the writers' turn, from a view, was
+  not taken: it would stop the stall but not the cost, and the cost
+  was the walk. **Look again if** branches made from branches, or
+  merged into one another, become usual: they lose what is kept, and
+  each list walks them. What is left grows with the keys a change
+  touched; how much the list should carry for a change of a million
+  keys is still open.
 - **No hash index of current values beside the tree** (measured, not
   taken). A table that keeps its history answers a `GET` by walking the
   prolly tree; an index of current values would answer it with one

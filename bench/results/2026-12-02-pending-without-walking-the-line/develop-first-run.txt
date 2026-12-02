@@ -1,0 +1,10 @@
+./names.bin commits=100000 pending: 83775us/1811259B 79877us/1811259B branches: 967us/141B
+./names.bin commits=1000000 pending: 873138us/12007400B 809679us/12007400B branches: 1001us/141B
+./names.bin commits=5000000 pending: 2758235us/18871226B 2715117us/18871226B branches: 878us/141B
+Error: Server closed the connection
+pending.sh: line 20: 24569 Killed                  $bin serve bench --port $port 2> /dev/null
+Could not connect to Valkey at 127.0.0.1:6397: Connection refused
+Could not connect to Valkey at 127.0.0.1:6397: Connection refused
+./names.bin writing pending:  2726756us/0B 6647us/0B 3647us/0B
+pending.sh: line 24: kill: (24569) - No such process
+./names.bin rps,p50,p99,max ms: 
