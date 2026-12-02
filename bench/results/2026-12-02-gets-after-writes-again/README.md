@@ -40,7 +40,10 @@ this virtual machine, so only rates were taken.
 - **After a restart `after` was slower twice**, 1,011,122 and 973,236,
   each the first run after a restart; the second run of the same
   server read 1,157,407 and 1,104,362, and the other four restarts of
-  `after` read as fast as `before`. Not explained. A restart of
-  `after` opens its log in about half the time and holds more at its
-  peak, so the allocator may still be giving memory back while the
-  first run reads; that was not checked.
+  `after` read as fast as `before`. It did not come back when looked
+  for: `restarts.sh` fills a server with the first two runs of
+  `SET`s, then restarts it five times on the same log and reads three
+  times after each. The first run after a restart read
+  1,205,546–1,262,626 for `after` and 1,226,994–1,252,348 for `before`
+  (`restarts.txt`; `bc` was missing in the container, so the time to
+  open is left empty).
