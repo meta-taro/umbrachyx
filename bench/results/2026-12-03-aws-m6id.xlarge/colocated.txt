@@ -1,0 +1,21 @@
+# 1. the server alone, then next to the neighbours
+state,clients,test,rps,p50_latency_ms,p99_latency_ms
+alone,"1 client",SET,7972.63,0.119,0.175
+alone,"1 client",GET,58419.91,0.015,0.031
+alone,"50 clients",SET,64190.58,0.607,0.855
+alone,"50 clients",GET,162394.70,0.159,0.239
+crowded,"1 client",SET,1302.44,0.463,3.991
+crowded,"1 client",GET,12569.08,0.023,1.431
+crowded,"50 clients",SET,15149.87,2.383,8.431
+crowded,"50 clients",GET,23088.11,0.895,10.543
+ok: the server answered throughout
+
+# 2. killed mid-write next to the neighbours, 100 rounds
+test kill_the_server_during_writes has been running for over 60 seconds
+test kill_the_server_during_writes_answered_before_the_disk has been running for over 60 seconds
+100 rounds, 980534 acknowledged SETs kept, 96040 lost with the writes after them
+test kill_the_server_during_writes_answered_before_the_disk ... ok
+100 rounds, 569690 acknowledged SETs kept, 0 lost with the writes after them
+test kill_the_server_during_writes ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 1448.40s
+FAILED: the crash test did not pass

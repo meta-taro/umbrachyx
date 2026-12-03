@@ -1,0 +1,9 @@
+2026-12-03T04:11:37Z
+7.0.0-1018-aws
+CPU(s):                                  4
+Model name:                              Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz
+1.98.0-x86_64-unknown-linux-gnu (overridden by '/mnt/nvme/new/rust-toolchain.toml')
+valkey-benchmark 9.1.3 (git:29173b67)
+old 0750e6164bfcfd471a8ab833866273c93b693e49
+new c0c9de7b75105d0f3fd3f0d9631fec1d8c962e29
+/dev/nvme0n1    217G  1.3G  204G   1% /mnt/nvme

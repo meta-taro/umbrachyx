@@ -1,0 +1,8 @@
+"persistence","test","rps","p50_latency_ms","p99_latency_ms"
+"every commit synced","GET","28742.834411","0.033","0.052"
+"every commit synced","UPDATE","11180.557279","0.085","0.118"
+"every commit synced, 50 clients","GET","72367.906860","0.555","1.291"
+"every commit synced, GET while 50 clients UPDATE","GET","3925.051611","0.198","0.836"
+"every commit synced, 8 clients","UPDATE","32608.038175","0.230","0.438"
+"every commit synced, 64 clients","UPDATE","41894.239668","1.356","2.968"
+"every commit synced, 256 clients","UPDATE","29752.947675","6.474","20.201"

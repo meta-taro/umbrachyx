@@ -1,0 +1,9 @@
+# 3. out of memory: the server may have 1024 MiB
+/home/ubuntu/oom-only.sh: line 114: 54293 Aborted                 (core dumped) ( ulimit -v "$memory_limit_kib"; exec "$bin" serve "$branch" --port "$port" 2> "$dir/memory.stderr" )
+acknowledged before it stopped: 297024
+exit status: 134
+what it said:
+  memory allocation of 145920 bytes failed
+  note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+acknowledged writes missing after it started again: 0
+ok: it said why it stopped, and every acknowledged write is there
