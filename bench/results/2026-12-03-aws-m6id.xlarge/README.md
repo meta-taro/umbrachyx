@@ -66,11 +66,22 @@ second:
 | Row | Umbrachyx | Valkey | |
 |---|---|---|---|
 | 1 client, `SET` | 56,243–57,937 | 32,895–35,829 | 1.6–1.8× |
-| 8 clients, `SET` | 109,609–110,416 | 145,843–149,551 | **26% lower** |
-| 64 clients, `SET` | 125,000–156,006 | 145,391–154,131 | from 19% lower to 7% higher |
-| 256 clients, `SET` | 111,982–142,207 | 142,288–150,105 | **5–25% lower** |
+| 8 clients, `SET` | 109,609–110,416 | 145,843–149,551 | 26% lower; **the client was saturated** |
+| 64 clients, `SET` | 125,000–156,006 | 145,391–154,131 | from 19% lower to 7% higher; **the client was saturated** |
+| 256 clients, `SET` | 111,982–142,207 | 142,288–150,105 | 5–25% lower; **the client was saturated** |
 | 50 clients, 64 at a time, `SET` | 1,230,769–1,244,555 | 637,552–672,495 | 1.8–1.9× |
-| 50 clients, 16 at a time, `GET` | 1,207,001–1,310,616 | 1,098,298–1,213,592 | 0–19% higher |
+| 50 clients, 16 at a time, `GET` | 1,207,001–1,310,616 | 1,098,298–1,213,592 | 0–19% higher; the client was saturated in two of the three Umbrachyx rounds |
+
+The last column of `everysec.csv` is how much of one processor the
+client used. In the rows from 8, 64 and 256 clients it was 0.90–0.99
+for both servers: the one-threaded `valkey-benchmark`, on the same
+machine, was at its limit, so those rows say how fast the client could
+go against each server rather than how fast the server is. On
+2026-11-26, with the client on a machine of its own, Umbrachyx had 1.6×
+Valkey's writes from 64 clients
+(`bench/results/2026-11-26-aws-m6id.xlarge-speed/two-machines.csv`).
+These rows need that set-up again before they say which server is
+faster.
 
 Writes with history, every commit synced (`backup-*.csv`, no backup),
 beside Valkey with `appendfsync always` (`run-*/valkey.csv`), the
