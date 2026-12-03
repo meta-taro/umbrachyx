@@ -109,7 +109,8 @@ echo "# 2. killed mid-write next to the neighbours, 100 rounds"
 # gets its FAILED line here instead of ending the script at the pipe.
 TMPDIR="$dir" cargo test -p umbrachyx --release --test server_crash -- --ignored --nocapture >"$dir/crash.txt" 2>&1 || true
 grep -E "^test |test result|panicked|lost" "$dir/crash.txt" || true
-grep -q "test result: ok. 1 passed" "$dir/crash.txt" || { echo "FAILED: the crash test did not pass"; exit 1; }
+# Any number of tests may pass: the file has grown from one test to two.
+grep -qE "test result: ok\. [1-9][0-9]* passed; 0 failed" "$dir/crash.txt" || { echo "FAILED: the crash test did not pass"; exit 1; }
 stop_neighbours
 
 echo
