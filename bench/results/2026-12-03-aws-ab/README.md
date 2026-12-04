@@ -32,6 +32,8 @@ highest of them.
 The rows for `plain` and `plain-async` tables, and `GET` from one and
 from 50 clients, moved within what the rounds differ by.
 
-The `SET` from one client is lower in every round. Writes with history
-now hand their cells to a thread of their own, even one at a time; one
-client waits for that hand-over on every write.
+The `SET` from one client is lower in every round. Measured build by
+build the next day (`bench/results/2026-12-04-aws-one-client/`), it
+starts with the cells entering the tree together (`6fca693`), and only
+after many writers have written first: on a fresh log the builds are
+level, so it is not the hand-over to the tree's thread as such.
