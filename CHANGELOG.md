@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **A change waiting names a hundred tables at most.** `UMBRA.PENDING`
+  named every table a change touched; a change whose keys hold no `/`
+  counts each key as a table, and a change of a million keys answered
+  with 19 MB. It now names the hundred tables with the most keys, and
+  adds `keys` (every key the change touches) and `tables_more` (the
+  tables left out). The answer for that change is 2 KB, and took
+  338–415 ms where it took 564–637 ms
+  (`bench/results/2026-12-07-pending-names-a-hundred-tables/`).
 - **Listing the changes waiting no longer walks each branch.**
   `UMBRA.PENDING` walked every commit on a branch to say who wrote its
   change, and held every write meanwhile: with five million commits on

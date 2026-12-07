@@ -843,6 +843,18 @@ checker to hold the shared secret that mints tokens.
   each list walks them. What is left grows with the keys a change
   touched; how much the list should carry for a change of a million
   keys is still open.
+- **A change waiting names a hundred tables at most** (2026-12-07).
+  The list of changes named every table a change touched with its count
+  of keys. A table is a key's part before the first `/`, so a change of
+  a million keys without one named a million tables, 19 MB in one
+  answer. It now names the hundred tables with the most keys, in name
+  order, and says how many keys the change touches in all and how many
+  tables it left out; the diff names the keys. A person deciding reads
+  the largest tables first, and a hundred fits a screen. Paging the
+  tables was not taken: the list is one answer for every change, and a
+  viewer would have to ask again per change. **Look again if** changes
+  with more than a hundred tables become usual and people need the
+  small ones: an argument for a branch's whole list would do.
 - **No hash index of current values beside the tree** (measured, not
   taken). A table that keeps its history answers a `GET` by walking the
   prolly tree; an index of current values would answer it with one

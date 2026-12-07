@@ -3,8 +3,13 @@
 //!
 //! `UMBRA.PENDING` reads, so any connection may ask. Each change is one
 //! element, a flat array of field names and values, which a viewer that
-//! draws Redis replies as tables shows without converting. `UMBRA.APPROVE`
-//! and `UMBRA.REJECT` take the change's branch and the head the person saw;
+//! draws Redis replies as tables shows without converting. It counts every
+//! key the change touches (`keys`) but names only the hundred tables with
+//! the most keys, and says how many it left out (`tables_more`);
+//! `UMBRA.DIFF` names the keys themselves, the first thousand of them.
+//!
+//! `UMBRA.APPROVE` and `UMBRA.REJECT` take the change's branch and the
+//! head the person saw;
 //! they need a connection that sent `AUTH` with a token allowed to approve
 //! every key the change touches. That token's holder is recorded as who
 //! approved or rejected it. An agent's token writes, and a token that
@@ -29,6 +34,11 @@ const DEFAULT_DECISIONS: usize = 100;
 
 /// How many conflicting keys a refused approval names.
 const MAX_CONFLICTS_SHOWN: usize = 20;
+
+/// How many tables one change waiting names, with how many keys each: a
+/// change whose keys hold no `/` counts each key as a table, and naming a
+/// million of them made the answer 19 MB.
+const MAX_TABLES_SHOWN: usize = 100;
 
 /// The reply to one of these commands, or `None` for any other.
 pub(super) fn answer(
@@ -131,15 +141,13 @@ fn element(change: &PendingChange) -> Reply {
     let bulk = |text: &str| Reply::Bulk(Some(text.as_bytes().to_vec()));
     let flag = |on: bool| Reply::Integer(i64::from(on));
     let time = |micros: u64| Reply::Integer(i64::try_from(micros).unwrap_or(i64::MAX));
-    let tables = change
-        .tables
-        .iter()
-        .flat_map(|(table, count)| {
-            [
-                Reply::Bulk(Some(table.clone())),
-                Reply::Integer(i64::try_from(*count).unwrap_or(i64::MAX)),
-            ]
-        })
+    let count = |n: usize| Reply::Integer(i64::try_from(n).unwrap_or(i64::MAX));
+    let shown = tables_shown(change);
+    let keys: usize = change.tables.values().sum();
+    let tables_more = change.tables.len() - shown.len();
+    let tables = shown
+        .into_iter()
+        .flat_map(|(table, keys)| [Reply::Bulk(Some(table.to_vec())), count(keys)])
         .collect();
     Reply::Array(vec![
         bulk("branch"),
@@ -159,13 +167,35 @@ fn element(change: &PendingChange) -> Reply {
         time(change.first),
         bulk("last"),
         time(change.last),
+        bulk("keys"),
+        count(keys),
         bulk("tables"),
         Reply::Array(tables),
+        bulk("tables_more"),
+        count(tables_more),
         bulk("main_moved"),
         flag(change.main_moved),
         bulk("conflicts"),
         flag(change.conflicts),
     ])
+}
+
+/// The tables of a change with the most keys, ties by name, at most
+/// [`MAX_TABLES_SHOWN`] of them, in name order.
+fn tables_shown(change: &PendingChange) -> Vec<(&[u8], usize)> {
+    let mut tables: Vec<(&[u8], usize)> = change
+        .tables
+        .iter()
+        .map(|(table, keys)| (table.as_slice(), *keys))
+        .collect();
+    if tables.len() > MAX_TABLES_SHOWN {
+        tables.select_nth_unstable_by(MAX_TABLES_SHOWN - 1, |a, b| {
+            b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0))
+        });
+        tables.truncate(MAX_TABLES_SHOWN);
+        tables.sort_unstable_by(|a, b| a.0.cmp(b.0));
+    }
+    tables
 }
 
 fn decide(
