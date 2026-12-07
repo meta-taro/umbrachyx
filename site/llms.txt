@@ -49,28 +49,28 @@ signs off", and the data fits in memory on one machine.
 Do not use it when you need: more than one node that takes writes, data
 larger than memory, access over an untrusted network (reads need no token;
 no TLS for clients), SQL, range reads or secondary indexes, or many clients
-writing at once as fast as Valkey. Version 0.2.0, the released one, has no
-backup tool and no replicas; the development branch has `umbrachyx backup`
-and `restore` and read-only replicas, not yet in a release (build from
-source). Memory per overwrite is about 655 bytes against Valkey's
-16, because every change is kept (about 48 in a table declared `plain`,
-which keeps no history).
+writing at once as fast as Valkey. Version 0.3.0 has `umbrachyx backup` and
+`restore`, a backup kept while the server runs, and read-only replicas on
+other machines; all of them still for trials. Memory per overwrite is about
+620 bytes against Valkey's 16, because every change is kept (5 to 16 in a
+table declared `plain`, which keeps no history).
 
-## Numbers (one AWS m6id.xlarge)
+## Numbers (one AWS m6id.xlarge, version 0.3.0)
 
-The median of three runs on 2026-11-17. First with every write synced before it
+The median of three runs on 2026-12-07. First with every write synced before it
 is acknowledged, next to Valkey with `appendfsync always`
 (Valkey keeps only the current value; the Umbrachyx rows are with the history kept):
 
 | A second | Umbrachyx | Valkey |
 |---|---|---|
-| Reads while 50 clients keep writing | 24,667 | 1,758 |
-| Reads, one client | 54,377 | 37,216 |
-| Synced writes, one client | 8,832 | 6,268 |
-| Reads, 50 clients | 149,477 | 151,745 |
-| Synced writes, 64 clients | 43,649 | 94,473 |
-| Synced writes, 256 clients | 56,577 | 112,360 |
-| Synced writes, 50 clients sending 64 at a time | 84,221 | 626,959 |
+| Reads while 50 clients keep writing | 24,004 | 1,845 |
+| Reads, one client | 55,310 | 37,864 |
+| Synced writes, one client | 9,458 | 6,804 |
+| Synced writes, 8 clients | 43,346 | 26,212 |
+| Reads, 50 clients | 145,349 | 160,256 |
+| Synced writes, 64 clients | 67,797 | 100,351 |
+| Synced writes, 256 clients | 76,104 | 117,855 |
+| Synced writes, 50 clients sending 64 at a time | 197,883 | 648,508 |
 
 Tables declared to keep no history (no commits, no branches, no review), the
 same machine and day. `plain` syncs every write before it answers and is set
@@ -79,43 +79,39 @@ second and is set against Valkey's default, `appendfsync everysec`:
 
 | A second | Plain | Valkey always | Plain-async | Valkey everysec |
 |---|---|---|---|---|
-| 95% reads, 5% writes, 50 clients | 162,179 | 81,269 | 170,792 | 106,042 |
-| 50% reads, 50% writes, 50 clients | 124,003 | 72,454 | 156,246 | 100,182 |
-| Writes, one client | 10,680 | 6,268 | 29,061 | 34,554 |
-| Writes, 64 clients | 90,050 | 94,473 | 106,838 | 156,495 |
-| Writes, 50 clients sending 64 at a time | 540,687 | 626,959 | 572,082 | 638,570 |
+| 95% reads, 5% writes, 50 clients | 176,566 | 85,683 | 185,757 | 107,992 |
+| 50% reads, 50% writes, 50 clients | 133,442 | 75,799 | 177,720 | 101,072 |
+| Writes, one client | 11,538 | 6,804 | 58,038 | 34,223 |
+| Writes, 64 clients | 95,102 | 100,351 | 150,489 | 165,289 |
+| Writes, 50 clients sending 64 at a time | 637,755 | 648,508 | 1,239,926 | 665,336 |
 
-Writes alone, in version 0.2.0, a plain-async table is behind Valkey on every
-row and a plain table from 64 clients up; with reads in the load both are
-ahead. Starting again after five million writes takes 3.3 s with a plain table,
-57.5 s with history.
+In the rows from 64 clients the benchmark's client, one thread on the server's
+four virtual CPUs, was the limit for both servers. With the client on a machine
+of its own (the same day), plain-async against `everysec`, writes a second:
 
-Since 0.2.0, on the development branch (not released; one machine of the same
-kind, 2026-11-26, the median of three runs), plain-async against Valkey
-`appendfsync everysec`:
-
-| A second | Plain-async | Valkey everysec |
+| A second, the client on another machine | Plain-async | Valkey everysec |
 |---|---|---|
-| Writes, one client | 58,309 | 33,956 |
-| Writes, 50 clients sending 64 at a time | 957,396 | 703,977 |
-| 95% reads, 5% writes, 50 clients | 185,207 | 108,151 |
-| Writes, 64 clients, the client on a machine of its own | 257,931 | 156,801 |
-| Writes, 64 clients, the client on the server's machine | 148,368 | 162,999 |
+| Writes, 8 clients | 96,787 | 83,153 |
+| Writes, 64 clients | 266,596 | 153,775 |
+| Writes, 256 clients | 266,454 | 166,445 |
+| Writes, 50 clients sending 64 at a time | 967,820 | 709,408 |
 
-With the client on the server's four virtual CPUs, the rows from 8, 64 and 256
-clients sending one write at a time are level or behind, and behind on all
-three when measured straight after the server starts; with the client on
-another machine every row is ahead. Tables that keep their history did not
-move. With replicas on separate machines, reads are level with Valkey's or
+Measured the same way, a table that keeps its history is level with Valkey's
+`always` from one client and behind from 8 clients up. Starting again after five
+million writes takes 2.8 s with a plain table, 31.3 s with history. With
+replicas on separate machines (2026-11-26), reads are level with Valkey's or
 ahead and writes from many clients are well behind (from 256 clients, 38,849
 to 53,385 a second against 129,129 to 136,937).
 
-Robustness: the server killed mid-write 1,100 times with 2,388,554 writes
-acknowledged, none lost; four simulations of 10,000 seeds each over torn
-writes, failed syncs, flipped bits and a clock that goes back, with no write
-that waited for the disk missing (a `plain-async` table lost only the last puts
-it had answered early, as it says it may). Both run in CI on Linux and Windows for every
-change. Power cuts on real hardware have not been tested.
+Robustness: the server killed mid-write 1,100 times with 2,669,829 writes
+acknowledged, none lost; a primary killed while it feeds a replica 200 times,
+every one of 1,806,130 acknowledged writes on the replica; seven simulations of
+10,000 seeds each over torn writes, failed syncs, flipped bits, a clock that
+goes back, backups stopped part way and a replica's link losing answers, with
+no write that waited for the disk missing (a `plain-async` table lost only the
+last puts it had answered early, as it says it may). All of it runs in CI on
+Linux and Windows for every change. Power cuts on real hardware have not been
+tested.
 
 Raw output, machine and commands: https://github.com/meta-taro/umbrachyx/tree/develop/bench/results
 

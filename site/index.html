@@ -244,10 +244,10 @@
       <section id="numbers">
         <h2>SPEED, WITH THE ROWS WHERE IT LOSES</h2>
         <p>
-          Measured next to Valkey on the same AWS machine (EC2 <code>m6id.xlarge</code>, Tokyo,
-          its local NVMe disk). On both sides a write is synced to disk before it is
-          acknowledged (Valkey with <code>appendfsync always</code>). 32-byte values, a million
-          keys, synthetic data.
+          Version 0.3.0, measured next to Valkey on the same AWS machine (EC2
+          <code>m6id.xlarge</code>, Tokyo, its local NVMe disk). On both sides a write is synced
+          to disk before it is acknowledged (Valkey with <code>appendfsync always</code>).
+          32-byte values, a million keys, synthetic data.
         </p>
         <div class="table-scroll">
           <table>
@@ -262,49 +262,55 @@
             <tbody>
               <tr>
                 <td>Reads while 50 clients keep writing</td>
-                <td class="n"><b>24,667</b></td>
-                <td class="n">1,758</td>
-                <td>about 14× more</td>
+                <td class="n"><b>24,004</b></td>
+                <td class="n">1,845</td>
+                <td>about 13× more</td>
               </tr>
               <tr>
                 <td>Reads, one client</td>
-                <td class="n"><b>54,377</b></td>
-                <td class="n">37,216</td>
+                <td class="n"><b>55,310</b></td>
+                <td class="n">37,864</td>
                 <td>about 1.5× more</td>
               </tr>
               <tr>
                 <td>Synced writes, one client</td>
-                <td class="n"><b>8,832</b></td>
-                <td class="n">6,268</td>
+                <td class="n"><b>9,458</b></td>
+                <td class="n">6,804</td>
                 <td>about 1.4× more</td>
               </tr>
               <tr>
+                <td>Synced writes, 8 clients</td>
+                <td class="n"><b>43,346</b></td>
+                <td class="n">26,212</td>
+                <td>about 1.7× more</td>
+              </tr>
+              <tr class="behind">
                 <td>Reads, 50 clients</td>
-                <td class="n">149,477</td>
-                <td class="n">151,745</td>
-                <td>1% fewer</td>
+                <td class="n">145,349</td>
+                <td class="n"><b>160,256</b></td>
+                <td>9% fewer</td>
               </tr>
               <tr class="behind">
                 <td>Synced writes, 64 clients</td>
-                <td class="n">43,649</td>
-                <td class="n"><b>94,473</b></td>
-                <td>about 2.2× fewer</td>
+                <td class="n">67,797</td>
+                <td class="n"><b>100,351</b></td>
+                <td>about 1.5× fewer</td>
               </tr>
               <tr class="behind">
                 <td>Synced writes, 256 clients</td>
-                <td class="n">56,577</td>
-                <td class="n"><b>112,360</b></td>
-                <td>about 2.0× fewer</td>
+                <td class="n">76,104</td>
+                <td class="n"><b>117,855</b></td>
+                <td>about 1.5× fewer</td>
               </tr>
               <tr class="behind">
                 <td>Synced writes, 50 clients sending 64 at a time</td>
-                <td class="n">84,221</td>
-                <td class="n"><b>626,959</b></td>
-                <td>about 7.4× fewer</td>
+                <td class="n">197,883</td>
+                <td class="n"><b>648,508</b></td>
+                <td>about 3.3× fewer</td>
               </tr>
               <tr class="behind">
                 <td>Memory for each overwrite</td>
-                <td class="n">about 655 bytes</td>
+                <td class="n">about 620 bytes</td>
                 <td class="n"><b>about 16 bytes</b></td>
                 <td>about 40× more</td>
               </tr>
@@ -312,13 +318,15 @@
           </table>
         </div>
         <p class="small">
-          Every row is the median of three runs on 2026-11-17, and every Umbrachyx row is with
-          all of the history kept. <b>It is not a faster Valkey.</b> With many clients writing at once, and
-          in memory, it is clearly behind: that is what keeping all of the history costs. The
-          raw output, the machine and the steps are in
+          Every row is the median of three runs on 2026-12-07, and every Umbrachyx row is with
+          all of the history kept. <b>It is not a faster Valkey everywhere.</b> With many
+          clients writing at once, and in memory, it is behind: that is what keeping all of the
+          history costs. Since 0.2.0, 8 writers get 1.6 times as many writes through and
+          writes sent 64 at a time 2.3 times; one client's write is about 5% slower than before
+          that change. The raw output, the machine and the steps are in
           <a href="https://github.com/meta-taro/umbrachyx/tree/develop/bench/results"
             >bench/results</a
-          >, and every table, with PostgreSQL and Dolt, is in the
+          >, and every table, with PostgreSQL, Dolt and the Google Cloud machine, is in the
           <a href="https://github.com/meta-taro/umbrachyx#numbers-so-far">README</a>.
         </p>
 
@@ -344,111 +352,103 @@
             <tbody>
               <tr>
                 <td>95% reads, 5% writes, 50 clients</td>
-                <td class="n"><b>162,179</b></td>
-                <td class="n">81,269</td>
-                <td class="n"><b>170,792</b></td>
-                <td class="n">106,042</td>
+                <td class="n"><b>176,566</b></td>
+                <td class="n">85,683</td>
+                <td class="n"><b>185,757</b></td>
+                <td class="n">107,992</td>
               </tr>
               <tr>
                 <td>50% reads, 50% writes, 50 clients</td>
-                <td class="n"><b>124,003</b></td>
-                <td class="n">72,454</td>
-                <td class="n"><b>156,246</b></td>
-                <td class="n">100,182</td>
+                <td class="n"><b>133,442</b></td>
+                <td class="n">75,799</td>
+                <td class="n"><b>177,720</b></td>
+                <td class="n">101,072</td>
               </tr>
               <tr>
                 <td>Writes, one client</td>
-                <td class="n"><b>10,680</b></td>
-                <td class="n">6,268</td>
-                <td class="n">29,061</td>
-                <td class="n"><b>34,554</b></td>
+                <td class="n"><b>11,538</b></td>
+                <td class="n">6,804</td>
+                <td class="n"><b>58,038</b></td>
+                <td class="n">34,223</td>
               </tr>
-              <tr class="behind">
-                <td>Writes, 64 clients</td>
-                <td class="n">90,050</td>
-                <td class="n"><b>94,473</b></td>
-                <td class="n">106,838</td>
-                <td class="n"><b>156,495</b></td>
-              </tr>
-              <tr class="behind">
+              <tr>
                 <td>Writes, 50 clients sending 64 at a time</td>
-                <td class="n">540,687</td>
-                <td class="n"><b>626,959</b></td>
-                <td class="n">572,082</td>
-                <td class="n"><b>638,570</b></td>
+                <td class="n">637,755</td>
+                <td class="n"><b>648,508</b></td>
+                <td class="n"><b>1,239,926</b></td>
+                <td class="n">665,336</td>
+              </tr>
+              <tr class="behind">
+                <td>Writes, 64 clients, the client on the server's machine</td>
+                <td class="n">95,102</td>
+                <td class="n"><b>100,351</b></td>
+                <td class="n">150,489</td>
+                <td class="n"><b>165,289</b></td>
               </tr>
             </tbody>
           </table>
         </div>
         <p class="small">
-          The same machine and day, version 0.2.0. With reads in the load, both kinds are
-          ahead of Valkey. Writes alone, a plain-async table is behind on every row, and a
-          plain table from 64 clients up. Starting again after five million writes takes 3.3
-          seconds with a plain table and 57.5 with the history kept.
-        </p>
-        <p>
-          <b>Since 0.2.0, on the development branch</b> (not in a released version; one
-          machine of the same kind, 2026-11-26, the median of three runs), a write to a
-          <code>plain-async</code> table is held by the thread that reads it:
+          The same machine and day. With reads in the load, both kinds are ahead of Valkey. With
+          writes alone, a plain table is ahead from one and 8 clients and 2 to 7% behind from 64
+          up. A plain-async table is ahead from one client and sent many at a time; from 64
+          clients the benchmark's client, on the same four processors, was the limit for both
+          servers. With the client on a machine of its own, it was ahead on every row:
         </p>
         <div class="table-scroll">
           <table>
             <thead>
               <tr>
-                <th>Writes a second</th>
+                <th>Writes a second, the client on another machine</th>
                 <th class="n">Plain-async</th>
                 <th class="n">Valkey <code>everysec</code></th>
               </tr>
             </thead>
             <tbody>
               <tr>
-                <td>One client</td>
-                <td class="n"><b>58,309</b></td>
-                <td class="n">33,956</td>
+                <td>8 clients</td>
+                <td class="n"><b>96,787</b></td>
+                <td class="n">83,153</td>
+              </tr>
+              <tr>
+                <td>64 clients</td>
+                <td class="n"><b>266,596</b></td>
+                <td class="n">153,775</td>
+              </tr>
+              <tr>
+                <td>256 clients</td>
+                <td class="n"><b>266,454</b></td>
+                <td class="n">166,445</td>
               </tr>
               <tr>
                 <td>50 clients sending 64 at a time</td>
-                <td class="n"><b>957,396</b></td>
-                <td class="n">703,977</td>
-              </tr>
-              <tr>
-                <td>95% reads, 5% writes, 50 clients</td>
-                <td class="n"><b>185,207</b></td>
-                <td class="n">108,151</td>
-              </tr>
-              <tr>
-                <td>64 clients, the client on a machine of its own</td>
-                <td class="n"><b>257,931</b></td>
-                <td class="n">156,801</td>
-              </tr>
-              <tr class="behind">
-                <td>64 clients, the client on the server's machine</td>
-                <td class="n">148,368</td>
-                <td class="n"><b>162,999</b></td>
+                <td class="n"><b>967,820</b></td>
+                <td class="n">709,408</td>
               </tr>
             </tbody>
           </table>
         </div>
         <p class="small">
-          With the client on the server's four virtual CPUs, the rows from 8, 64 and 256
-          clients sending one write at a time are level or behind, and behind on all three
-          when measured straight after the server starts. With the client on another machine
-          every row is ahead. The tables that keep their history did not move. All of it,
-          with the rows that are not settled, is in the
-          <a href="https://github.com/meta-taro/umbrachyx#since-020-on-the-development-branch"
-            >README</a
-          >.
+          A table that keeps its history, measured the same way, is level with Valkey's
+          <code>always</code> from one client and behind from 8 up. Starting again after five
+          million writes takes 2.8 seconds with a plain table and 31.3 with the history kept
+          (57.5 in 0.2.0).
         </p>
 
         <h3>Robustness</h3>
         <ul>
           <li>
-            <b>The server killed in the middle of writes:</b> 1,100 times, with 2,388,554 writes
+            <b>The server killed in the middle of writes:</b> 1,100 times, with 2,669,829 writes
             acknowledged; none lost.
           </li>
           <li>
-            <b>Simulated disks and power cuts:</b> four simulations of 10,000 seeds each
-            (writes torn part way, failed syncs, flipped bits, a clock that goes back), more
+            <b>The primary killed while it feeds a replica:</b> 100 times in plain text and 100
+            over TLS; every one of 1,806,130 acknowledged writes was on the replica.
+          </li>
+          <li>
+            <b>Simulated disks, power cuts, backups and replicas:</b> seven simulations of
+            10,000 seeds each (writes torn part way, failed syncs, flipped bits, a clock that
+            goes back, backups stopped part way, answers to a replica lost or damaged), more
             than 580,000 restarts in all; no write that waited for the disk went missing. A
             <code>plain-async</code> table lost only the last puts it had answered early, as it
             says it may.
@@ -602,10 +602,8 @@
         <h3>What comes next, in this order</h3>
         <ol>
           <li>
-            <b>Faster writes to tables that keep no history.</b> On the development branch a
-            <code>plain-async</code> table is now ahead of Valkey from one client and when
-            writes are sent many at a time; from 8 to 256 clients on the server's own machine
-            it is level or behind.
+            <b>Faster writes from many clients to tables that keep their history,</b> where
+            one thread applies every commit and Valkey is still ahead.
           </li>
           <li><b>A cheaper check of an agent's token</b> on every write.</li>
           <li>
@@ -613,8 +611,8 @@
             history for a set time, keys that expire.
           </li>
           <li>
-            <b>Read-only followers</b> on other machines, and a backup tool: both built on the
-            development branch, not in a released version yet.
+            <b>Read-only followers and backups out of trials:</b> both are in 0.3.0, measured
+            once on separate machines.
           </li>
           <li>
             <b>Writes that carry what the agent assumed</b> ("set it to 8 if it is still 3"),
@@ -688,7 +686,7 @@ $ valkey-cli -p 6380 umbra.history app player/42/gems
             and an expiry.
           </li>
           <li>
-            <b>How much memory does the history take?</b> About 655 bytes for each overwrite,
+            <b>How much memory does the history take?</b> About 620 bytes for each overwrite,
             all of it in memory, and nothing removes old history yet. Size it for the number
             of writes, not the number of keys.
           </li>
@@ -698,9 +696,10 @@ $ valkey-cli -p 6380 umbra.history app player/42/gems
             stays.
           </li>
           <li>
-            <b>Is it ready for production?</b> Version 0.2.0 is one node with no replication
-            and no backup tool; both exist on the development branch and are not released.
-            Try it and measure it; do not make it the only copy of data you need.
+            <b>Is it ready for production?</b> Version 0.3.0 takes every write on one server;
+            it can keep a backup while it runs, and read-only followers can answer reads, both
+            still for trials. Try it and measure it; do not make it the only copy of data you
+            need.
           </li>
           <li>
             <b>What does a later version do with my data?</b> It opens the log this version
@@ -713,9 +712,9 @@ $ valkey-cli -p 6380 umbra.history app player/42/gems
         <h2>WHAT IT CANNOT DO YET</h2>
         <ul>
           <li>
-            <b>Version 0.2.0 runs on one machine.</b> Read-only followers exist on the
-            development branch (build from source to try them); every write still goes to
-            one machine.
+            <b>Every write goes to one machine.</b> Read-only followers on other machines
+            answer reads (<code>serve --follow</code>), for trials; a follower far behind can
+            still be stopped for good by erasures it missed.
           </li>
           <li>
             <b>Everything is held in memory.</b> History grows with every write, and nothing
@@ -723,20 +722,23 @@ $ valkey-cli -p 6380 umbra.history app player/42/gems
             stops and says why; what it acknowledged is kept.
           </li>
           <li>
-            <b>It is not ready to be used over a network.</b> Reads need no token and there is
-            no TLS. Use it on one machine, or inside a network you trust.
+            <b>It is not ready to be used over a network.</b> Reads need no token, and
+            nothing between a client and the server is encrypted (TLS is only between a server
+            and its followers). Use it on one machine, or inside a network you trust.
           </li>
           <li>
-            <b>Version 0.2.0 has no backup tool.</b> The development branch has
-            <code>umbrachyx backup</code> and <code>restore</code>; until a release has them,
-            stop the server and copy the log and the key file together.
+            <b>A backup on the log's own disk slows the fastest writes.</b> A
+            <code>plain-async</code> table sending 64 at a time lost a third of its rate beside
+            <code>serve --backup-to</code> on the same disk, and almost nothing with the backup
+            on another one.
           </li>
           <li>
             <b>Keys and values only.</b> No range reads, secondary indexes, aggregates or SQL.
           </li>
           <li>
-            <b>Many clients writing at once</b> get a fraction of what Valkey gives them, as
-            the table shows.
+            <b>Many clients writing at once</b> to tables that keep their history get about two
+            thirds of what Valkey gives them, and a third sent many at a time, as the table
+            shows.
           </li>
           <li>
             <b>Power cuts have only been simulated.</b> Cutting the power of real hardware, and

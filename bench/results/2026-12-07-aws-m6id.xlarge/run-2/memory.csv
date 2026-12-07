@@ -1,0 +1,5 @@
+"server","sets","rss_kib_empty","rss_kib","sets_twice","rss_kib_twice","second_pass_bytes_per_set"
+"umbrachyx","200000","29800","181456","400000","301088","612"
+"umbrachyx (latest table)","200000","27924","160076","400000","273248","579"
+"umbrachyx (plain table)","200000","27760","57924","400000","61100","16"
+"valkey (appendfsync always)","200000","7604","18444","400000","21728","16"
