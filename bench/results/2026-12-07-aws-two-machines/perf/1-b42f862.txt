@@ -1,0 +1,16 @@
+# started on Mon Dec  7 05:40:58 2026
+
+
+ Performance counter stats for process id '26064':
+
+          20286.31 msec task-clock                                                            
+            500111      context-switches                                                      
+            154590      cpu-migrations                                                        
+   <not supported>      cycles                                                                
+   <not supported>      instructions                                                          
+   <not supported>      cache-references                                                      
+   <not supported>      cache-misses                                                          
+   <not supported>      LLC-load-misses                                                       
+
+      12.105825062 seconds time elapsed
+

@@ -1,0 +1,16 @@
+# started on Mon Dec  7 05:40:25 2026
+
+
+ Performance counter stats for process id '26036':
+
+          17241.11 msec task-clock                                                            
+            401661      context-switches                                                      
+              1430      cpu-migrations                                                        
+   <not supported>      cycles                                                                
+   <not supported>      instructions                                                          
+   <not supported>      cache-references                                                      
+   <not supported>      cache-misses                                                          
+   <not supported>      LLC-load-misses                                                       
+
+      10.747413327 seconds time elapsed
+

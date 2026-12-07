@@ -7,7 +7,7 @@ agent's writes wait on a branch until a person approves them.**
   to branch, diff, merge and undo: per key and per cell, the way git
   keeps files.
 - **Reads never wait for writes.** While 50 clients write durably, a `GET`
-  answers in tens of microseconds, about 27 times sooner than Valkey with
+  answers in tens of microseconds, about 26 times sooner than Valkey with
   every write synced, on the machine releases are measured on.
 - **Agents write only to their own branch.** An agent's capability token
   names its branch; nothing it holds can write to `main` or approve a
@@ -19,31 +19,29 @@ agent's writes wait on a branch until a person approves them.**
   or rejects.** What is approved is the diff that person saw: anything
   the agent wrote after it is refused, not merged unseen.
 - **Nothing acknowledged is lost.** Killed mid-write 1,100 times with
-  2,388,554 writes acknowledged on the release machine, and put through
+  2,669,829 writes acknowledged on the release machine, and put through
   more than 580,000 simulated restarts after power cuts and disk faults:
   not one acknowledged write went missing. A table can be declared to
   answer before the disk instead (`plain-async`); then a failure loses
   its last second of writes and nothing else, and no other table is
   affected.
 
-It is not a faster Valkey. In three runs on the release machine, with
-the history kept, one client reads about 1.5 times as many values a
-second as with Valkey and writes durably about 1.4 times as many, and 50
-readers get as many. Many writers at once get 2.0 to 2.2 times fewer
-writes through, writes sent 64 at a time about 7.4 times fewer, and
-keeping history costs far more memory (about 655 bytes a write against
-16). A table declared to keep no history is the kind of table Valkey
-is: with reads in the load it does 1.6 to 2.0 times what Valkey does,
-and with writes alone version 0.2.0 is behind from 64 clients up, or on
-every row when it answers before the disk as Valkey's default does. On
-the development branch that last kind of table has since passed
-Valkey's default from one client, sent many at a time and with reads in
-the load, and is level or behind from 8 to 256 clients where the client
-runs on the server's own machine ([below](#since-020-on-the-development-branch)).
-All of these
-are in [the same tables](#numbers-so-far) as the rows where Umbrachyx is
-ahead, measured on AWS and Google Cloud against Valkey, PostgreSQL and
-Dolt, with the raw output published.
+It is not a faster Valkey everywhere. In three runs on the release
+machine, with the history kept, one client reads about 1.5 times as many
+values a second as with Valkey and writes durably about 1.4 times as
+many, and 8 writers get 1.7 times as many writes through; 50 readers get
+9% fewer. From 64 writers at once it gets about 1.5 times fewer writes
+through, writes sent 64 at a time about 3.3 times fewer, and keeping
+history costs far more memory (about 620 bytes a write against 16). A
+table declared to keep no history is the kind of table Valkey is: with
+reads in the load it does 1.7 to 2.1 times what Valkey does. With writes
+alone, one that answers before the disk, as Valkey's default does, is
+ahead of it on every row once the benchmark's client has a machine of
+its own (1.6 to 1.7 times from 64 clients up); one that syncs every
+write is ahead from one and 8 clients and 2 to 7% behind from 64 up. All
+of these are in [the same tables](#numbers-so-far) as the rows where
+Umbrachyx is ahead, measured on AWS and Google Cloud against Valkey,
+PostgreSQL and Dolt, with the raw output published.
 
 **Two yardsticks.** Operations a second, next to Valkey, is the one
 experience with databases teaches a person to ask for, and the tables
@@ -156,9 +154,8 @@ $ umbrachyx history agent/support player/42/gems
   take. `umbrachyx serve --backup-to <directory>` keeps the backup up
   to date while the server runs, without holding writes for the copy;
   `umbrachyx backup --status` asks that server how many records its
-  backup holds and whether backups fail.
-  Neither is in a released version yet: build from source to try them
-  ([`docs/decisions.md`](docs/decisions.md#backup-and-restore)).
+  backup holds and whether backups fail. Both are in versions from 0.3.0
+  on ([`docs/decisions.md`](docs/decisions.md#backup-and-restore)).
 - **A second server can follow the first and answer reads.** Restore a
   backup on another machine and start it with `umbrachyx serve <branch>
   --follow <host:port>`; the first server is started with
@@ -198,7 +195,8 @@ $ umbrachyx history agent/support player/42/gems
   once a replica holds it; killed in the middle of writes, every write
   it acknowledged was on the replica (100 rounds, 72,964 writes, both
   servers on one laptop; over TLS with every write to a new subject,
-  100 rounds, 23,596 writes). Not in a released version: build from source to try it
+  100 rounds, 23,596 writes; on the release machine, 1,273,673 writes in
+  plain text and 532,457 over TLS). In versions from 0.3.0 on
   ([`docs/decisions.md`](docs/decisions.md#replication-being-built)).
 - **`umbrachyx export` prints the whole log as JSON Lines**, one record a
   line, to search with `jq` or `grep`:
@@ -219,7 +217,7 @@ $ umbrachyx history agent/support player/42/gems
 ### In a container
 
 The server alone, with its log on a volume. Each version's image is
-published for amd64 and arm64 (`ghcr.io/meta-taro/umbrachyx:0.2.0`;
+published for amd64 and arm64 (`ghcr.io/meta-taro/umbrachyx:0.3.0`;
 without a version, the newest); `docker build -t umbrachyx .` in a
 checkout builds the same from source.
 
@@ -254,8 +252,8 @@ The name comes from *umbra* (shadow) and *tachyon* (the hypothetical particle
 faster than light). The current value is the light. Its history is the shadow
 that is already there before the light arrives.
 
-> **Status: 0.2.0, the first released version.** A single-node core, so the design can be
-> tried: a durable log, a tree with branches, diffs and merges, values
+> **Status: 0.3.0.** A core with one server taking the writes, so the
+> design can be tried: a durable log, a tree with branches, diffs and merges, values
 > encrypted per subject so that a subject can be erased, a command-line
 > tool, a server for one branch that speaks enough of the Redis protocol
 > for existing clients and answers questions about the history, and an MCP
@@ -267,9 +265,10 @@ that is already there before the light arrives.
 > and what it shows still needs work, is in
 > [`docs/comparison.md`](docs/comparison.md). A later version opens the
 > log this one wrote; the key file and the `UMBRA.*` commands may still
-> change. It is one node; a second server can follow it and
-> answer reads, for trials only (below): try
-> it and measure it, and do not make it the only copy of data you need.
+> change. Every write goes to one server; a second server can follow it
+> and answer reads, and a backup can be kept while it runs, both still
+> for trials (above): try it and measure it, and do not make it the only
+> copy of data you need.
 > The design starts at [`docs/concept.md`](docs/concept.md).
 > What each version added is in [`CHANGELOG.md`](CHANGELOG.md).
 
@@ -277,8 +276,10 @@ that is already there before the light arrives.
 
 One machine, the one every release is measured on: an EC2 `m6id.xlarge`
 in Tokyo (four virtual CPUs, 16 GiB, Ubuntu 24.04, the logs on its local
-NVMe disk), three runs on 2026-11-17 at commit `20b1673`, the median in
-each cell. Synthetic data, 32-byte values, 1,000,000 keys present.
+NVMe disk), three runs on 2026-12-07 at commit `b42f862`, the version
+0.3.0, the median in each cell. Synthetic data, 32-byte values,
+1,000,000 keys present
+([`bench/results/2026-12-07-aws-m6id.xlarge/`](bench/results/2026-12-07-aws-m6id.xlarge/)).
 
 First, tables that keep their history, which is what a table does unless
 it is declared otherwise. Every write on every side is on disk before it
@@ -289,43 +290,43 @@ without one. Valkey keeps only the current value too.
 
 | A second, unless it says otherwise | Umbrachyx, with history | Valkey | PostgreSQL | Against Valkey |
 |---|---|---|---|---|
-| `GET` while 50 clients write: median / p99 | **0.023 / 0.47 ms** | 0.62 / 1.01 ms | 0.21 / 0.88 ms | **~27× sooner** |
-| `GET`s while 50 clients write | **24,667** | 1,758 | 3,748 | **~14× more** |
-| `GET` p99 with 10,000 connections | **107 ms** | 182 ms | | **~1.7× sooner** |
-| `GET` p99 with 5,000 connections | **52 ms** | 113 ms | | **~2.1× sooner** |
-| `GET` p99 with 1,000 connections | **9.4 ms** | 15.0 ms | | **~1.6× sooner** |
-| `GET`s, one client | **54,377** | 37,216 | 27,307 | **~1.5× more** |
-| Durable writes, one client | 8,832 | 6,268 | **10,203** | **~1.4× more** |
-| Durable writes, 8 clients | 26,706 | 24,555 | **32,176** | 9% more |
-| `GET`s, 50 clients | 149,477 | **151,745** | 67,849 | 1% fewer (143,472 to 156,495) |
-| `GET`s, 50 clients sending 16 at a time | 860,585 | **1,201,923** | | **~1.4× fewer** |
-| Durable writes, 64 clients | 43,649 | **94,473** | 40,274 | **~2.2× fewer** |
-| Durable writes, 256 clients | 56,577 | **112,360** | 28,148 | **~2.0× fewer** |
-| Durable writes, 50 clients sending 64 at a time | 84,221 | **626,959** | | **~7.4× fewer** |
-| The same on a server with fewer keys, without and with a capability token | 124,177 / 42,670 | | | |
-| Diff of 10 changes in two commits, vs Dolt | **1.1 µs** | | | Dolt: 309 µs (1,000,000 records) |
-| Loading 1,000,000 records, vs Dolt | **1.5 s** | | | Dolt: 7 s |
+| `GET` while 50 clients write: median / p99 | **0.023 / 0.49 ms** | 0.59 / 0.97 ms | 0.19 / 0.83 ms | **~26× sooner** |
+| `GET`s while 50 clients write | **24,004** | 1,845 | 3,984 | **~13× more** |
+| `GET` p99 with 10,000 connections | **100 ms** | 141 ms | | **~1.4× sooner** |
+| `GET` p99 with 5,000 connections | **51 ms** | 100 ms | | **~2.0× sooner** |
+| `GET` p99 with 1,000 connections | **8.6 ms** | 12.7 ms | | **~1.5× sooner** |
+| `GET`s, one client | **55,310** | 37,864 | 27,513 | **~1.5× more** |
+| Durable writes, one client | 9,458 | 6,804 | **11,061** | **~1.4× more** |
+| Durable writes, 8 clients | **43,346** | 26,212 | 33,549 | **~1.7× more** |
+| `GET`s, 50 clients | 145,349 | **160,256** | 69,715 | 9% fewer |
+| `GET`s, 50 clients sending 16 at a time | 1,062,699 | **1,248,440** | | 15% fewer |
+| Durable writes, 64 clients | 67,797 | **100,351** | 42,503 | **~1.5× fewer** |
+| Durable writes, 256 clients | 76,104 | **117,855** | 32,021 | **~1.5× fewer** |
+| Durable writes, 50 clients sending 64 at a time | 197,883 | **648,508** | | **~3.3× fewer** |
+| The same on a server with fewer keys, without and with a capability token | 179,905 / 45,348 | | | |
+| Diff of 10 changes in two commits, vs Dolt | **2.4 µs** | | | Dolt: 306 µs (1,000,000 records) |
+| Loading 1,000,000 records, vs Dolt | **3.1 s** | | | Dolt: 7 s |
 
 Where Umbrachyx is ahead, the design is why. Valkey answers on one
 thread, after the sync of the writes around it; Umbrachyx reads a
 published snapshot that a write replaces by swapping one pointer, on
 every serving thread at once, so a read never waits for a write and many
-connections share the processors. One client's write is one sync on both
-sides, and the log is zeroed ahead of its records so that the sync has
-only the record to make durable.
+connections share the processors. Writes are grouped into one sync, and
+the cells a group writes enter the tree together on a thread of their
+own: from 8 writers that gives 1.6 times the writes of 0.2.0 (26,706),
+and sent 64 at a time 2.3 times (84,221).
 
-Where it is behind, one thread is the reason. Every commit is applied by
-a single thread: it reads the cell the write replaces, copies the path
-of the tree to it, hashes the commit and checks the token. With a
-million keys and their history held, the rows where sync is not the
-limit top out near 57,000 writes a second from separate clients and
-84,000 sent 64 at a time, however many clients send them; Valkey appends
-to a buffer and syncs once for all of them. A capability token costs
-each write a further check. The 50-client `GET` row is not steady: a run
-gives less when the benchmark's client lands on the core a serving
-thread is on
-([`bench/results/2026-11-13-aws-m6id.xlarge-next/`](bench/results/2026-11-13-aws-m6id.xlarge-next/)),
-which is why its range is beside its median.
+Where it is behind, one thread is still the reason: every commit is
+applied by a single thread, which hashes it and checks the token, and
+the tree's thread puts its cells in. With a million keys and their
+history held, writes from separate clients top out near 76,000 a second
+and sent 64 at a time near 198,000, however many clients send them;
+Valkey appends to a buffer and syncs once for all of them. A capability
+token costs each write a further check, three quarters of the rate sent
+64 at a time. One client's write is about 5% slower than before the
+tree's thread came in, because each write now wakes it
+([`bench/results/2026-12-07-aws-two-machines/`](bench/results/2026-12-07-aws-two-machines/));
+it is still 1.4 times Valkey's.
 
 Second, tables declared to keep no history, which is the kind of table
 Valkey is. A `plain` table still syncs every write before it answers,
@@ -336,160 +337,143 @@ table above again, for the price of the history.
 
 | Writes a second | With history | Plain | Valkey `always` | Plain-async | Valkey `everysec` |
 |---|---|---|---|---|---|
-| One client | 8,832 | **10,680** | 6,268 | 29,061 | **34,554** |
-| 8 clients | 26,706 | **46,436** | 24,555 | 107,585 | **151,745** |
-| 64 clients | 43,649 | 90,050 | **94,473** | 106,838 | **156,495** |
-| 256 clients | 56,577 | 107,181 | **112,360** | 98,377 | **119,261** |
-| 50 clients sending 64 at a time | 84,221 | 540,687 | **626,959** | 572,082 | **638,570** |
+| One client | 9,458 | **11,538** | 6,804 | **58,038** | 34,223 |
+| 8 clients | 43,346 | **49,652** | 26,212 | **165,700** | 157,604 |
+| 64 clients | 67,797 | 95,102 | **100,351** | 150,489 | **165,289** |
+| 256 clients | 76,104 | 109,230 | **117,855** | 117,716 | **127,959** |
+| 50 clients sending 64 at a time | 197,883 | 637,755 | **648,508** | **1,239,926** | 665,336 |
 
 | Reads and writes mixed, 50 clients, operations a second | With history | Plain | Valkey `always` | Plain-async | Valkey `everysec` |
 |---|---|---|---|---|---|
-| 95% reads | 138,039 | **162,179** | 81,269 | **170,792** | 106,042 |
-| 80% reads | 114,288 | **149,576** | 77,656 | **170,350** | 103,999 |
-| 50% reads | 67,301 | **124,003** | 72,454 | **156,246** | 100,182 |
+| 95% reads | 142,130 | **176,566** | 85,683 | **185,757** | 107,992 |
+| 80% reads | 134,456 | **153,678** | 81,476 | **184,006** | 106,092 |
+| 50% reads | 97,073 | **133,442** | 75,799 | **177,720** | 101,072 |
 
-Writes alone, in version 0.2.0, a plain table is ahead of Valkey from
-one and eight clients, 5% behind from 64 and 256, and 14% behind sent 64
-at a time; a plain-async table is behind Valkey's `everysec` on every
-row, by 10 to 32%. A write to it crosses two threads before it is answered, and
-Valkey's crosses none. With reads mixed in it is the other way round: a plain table does 1.7 to 2.0
-times what Valkey does with `always`, a plain-async table 1.6 times
-what it does with `everysec`, and a table that keeps its history is
-ahead of `always` too until half the operations are writes (7% fewer
-there). The mixed rows are sent by one program for both servers
-(`bench/mixed.sh`), one command at a time from each of 50 clients.
+Writes alone, a plain table is ahead of Valkey from one and eight
+clients, 5 to 7% behind from 64 and 256, and 2% behind sent 64 at a
+time. A plain-async table is ahead of Valkey's `everysec` from one
+client (1.7 times), from 8 (5%) and sent 64 at a time (1.9 times), and
+behind from 64 and 256 in this table; but in those rows the benchmark's
+client, one thread on the same four processors, used 0.91 to 0.99 of a
+processor against both servers, so they say how fast the client went.
+With reads mixed in, every kind of table is ahead: a plain table does
+1.8 to 2.1 times what Valkey does with `always`, a plain-async table 1.7
+to 1.8 times what it does with `everysec`, and a table that keeps its
+history 1.3 to 1.7 times `always`. The mixed rows are sent by one
+program for both servers (`bench/mixed.sh`), one command at a time from
+each of 50 clients.
 
-### Since 0.2.0, on the development branch
+**With the client on a machine of its own** (an `m6id.2xlarge` with 8
+virtual CPUs, the same day, the same commit), the rows that measured the
+client measure the server
+([`bench/results/2026-12-07-aws-two-machines/`](bench/results/2026-12-07-aws-two-machines/)):
 
-Not in a released version, and not a release run: one `m6id.xlarge` of
-the same kind on 2026-11-26, commit `eea53bd`, three runs, the median in
-each cell, without the second machine a release is also measured on
-([`bench/results/2026-11-26-aws-m6id.xlarge-speed/`](bench/results/2026-11-26-aws-m6id.xlarge-speed/)).
-A write to a plain-async table no longer crosses two threads: the
-thread that reads it holds it.
-
-| Plain-async against Valkey `everysec`, a second | Client on the server's machine: Umbrachyx | Valkey | Client on a machine of its own: Umbrachyx | Valkey |
+| Writes a second, the client on another machine | Plain-async | Valkey `everysec` | With history | Valkey `always` |
 |---|---|---|---|---|
-| Writes, one client | **58,309** | 33,956 | **17,470** | 15,642 |
-| Writes, 8 clients | 156,986 | 153,257 | **101,771** | 83,752 |
-| Writes, 64 clients | 148,368 | **162,999** | **257,931** | 156,801 |
-| Writes, 256 clients | 133,422 | 127,632 | **249,813** | 159,859 |
-| Writes, 50 clients sending 64 at a time | **957,396** | 703,977 | **912,617** | 694,203 |
-| 95% reads, 50 clients | **185,207** | 108,151 | | |
-| 50% reads, 50 clients | **172,265** | 102,668 | | |
+| One client | **17,024** | 14,824 | 5,151 | 5,161 |
+| 8 clients | **96,787** | 83,153 | 17,046 | **25,556** |
+| 64 clients, a client of 4 threads | **266,596** | 153,775 | 58,748 | **86,881** |
+| 256 clients, a client of 4 threads | **266,454** | 166,445 | 86,790 | **133,120** |
+| 50 clients sending 64 at a time | **967,820** | 709,408 | 150,580 | **613,685** |
+| `GET`s, 50 clients sending 16 at a time | **1,332,667** | 1,102,840 | 666,001 | **1,141,552** |
 
-- **Ahead in every file of that run:** one client (1.7 times), writes
-  sent 64 at a time (1.4 times), reads and writes mixed (1.7 times), and
-  every row once the client has a machine of its own (8 virtual CPUs,
-  four threads from 64 clients up): there, from 64 clients, Valkey's one thread gives
-  156,801 writes a second and two serving threads give 257,931.
-- **Not settled, with the client on the server's four virtual CPUs:**
-  the rows from 8, 64 and 256 clients sending one write at a time. The
-  table has what the release scripts gave: 9% behind from 64, level from
-  8 and 256. Measured straight after the server started, the same build
-  gave less and lost all three to Valkey measured the same way (117,018
-  against 140,924 from 8 clients, 139,639 and 142,187 against 147,080
-  and 148,331 from 64, 123,865 against 145,356 from 256). Why the two ways differ is not
-  known.
-- **Changed since that run and not yet measured on this machine:** a
-  write no longer waits while the writes before it are synced, which on
-  a CI runner took the slowest write from 64 clients from 94–97 ms to
-  3.0–4.3 in three rounds of four and gave a quarter more writes sent 64
-  at a time
-  ([`bench/results/2026-11-26-puts-through-a-sync/`](bench/results/2026-11-26-puts-through-a-sync/)).
-- The tables that keep their history, and plain tables, did not move:
-  that run gave the same picture for them as the table above.
+A plain-async table is ahead of Valkey's default on every one of these
+rows, by 1.6 to 1.7 times from 64 clients up, where its two serving
+threads take the writes Valkey's one thread takes. A table that keeps
+its history is level from one client and behind from 8 up. One client
+over the network gets fewer writes through than on the server's own
+machine, from both servers: the round trip is most of each write.
 
-Starting again after five million writes takes 57.5 s when the keys
-keep their history and 3.3 s when they are in a plain table: the log
-keeps every write of both (655 MB and 455 MB), and the history is what
-takes the time to rebuild. Nothing shortens a log yet.
+Starting again after five million writes takes 31.3 s when the keys
+keep their history (57.5 s in 0.2.0) and 2.8 s when they are in a plain
+table: the log keeps every write of both (655 MB and 455 MB), and the
+history is what takes the time to rebuild. Nothing shortens a log yet.
 
 The second machine a release is measured on, a Google Cloud
-`n2-standard-4` with a slower disk, gives lower numbers and the same
-picture: the same rows ahead and the same rows behind, by more where it
-is behind (a plain table's writes from 256 clients 27% fewer than
-Valkey's, a plain-async table's 19 to 46% fewer than `everysec`)
-([`bench/results/2026-11-17-gcp-n2-standard-4/`](bench/results/2026-11-17-gcp-n2-standard-4/)).
-Two instances of one machine type differ too: the run of the day before
-on another `m6id.xlarge` gave up to a third more on some rows from
-almost the same code, and two commits measured in turn on a third
-instance showed the instance, not the code, to be the difference
-([`bench/results/2026-11-17-aws-m6id.xlarge-ab/`](bench/results/2026-11-17-aws-m6id.xlarge-ab/)).
-A factor between two servers holds on one machine; a number alone does
+`n2-standard-4` with a slower disk, gives lower numbers and mostly the
+same picture
+([`bench/results/2026-12-07-gcp-n2-standard-4/`](bench/results/2026-12-07-gcp-n2-standard-4/)):
+with history, one client's and 8 clients' writes 1.5 to 1.6 times
+Valkey's, 64 and 256 clients' 16% and 40% fewer, sent 64 at a time 3.2
+times fewer, and a `GET` while 50 clients write 38 times sooner at the
+median. Two instances of one machine type differ too
+([`bench/results/2026-11-17-aws-m6id.xlarge-ab/`](bench/results/2026-11-17-aws-m6id.xlarge-ab/)):
+a factor between two servers holds on one machine; a number alone does
 not carry over to the next.
 
 Next to noisy neighbours on the same machine (other programs keeping
 every processor busy, syncing files on the same disk, churning 70% of
 the memory and talking over the network; `bench/colocated.sh`), the
-server kept answering, at about a seventh of its rate: 1,208 durable
-writes a second from one client instead of 9,368, and 21,988 `GET`s from
-50 clients instead of 157,520, with the slowest percent of those `GET`s
-at 10 ms. Killed 100 times mid-write beside them, it lost none of 518,966
-acknowledged writes. Given 1 GiB of memory and filled until it could get
-no more, it stopped saying `memory allocation of 36480 bytes failed`,
-and all 342,912 writes it had acknowledged were there when it started
-again ([`colocated.txt`](bench/results/2026-11-17-aws-m6id.xlarge/colocated.txt)).
+server kept answering, at a seventh to a sixth of its rate: 1,336
+durable writes a second from one client instead of 9,558, and 27,840
+`GET`s from 50 clients instead of 164,480, with the slowest percent of
+those `GET`s at 7.4 ms. Killed 100 times mid-write beside them, it lost
+none of 574,878 acknowledged writes. Given 1 GiB of memory and filled
+until it could get no more, it stopped saying `memory allocation of
+145920 bytes failed`, and all 296,000 writes it had acknowledged were
+there when it started again
+([`colocated.txt`](bench/results/2026-12-07-aws-m6id.xlarge/colocated.txt)).
+
+A server that keeps a backup while it runs (`--backup-to`) took as many
+writes with history as one that does not. A plain-async table sending
+64 at a time lost a third of its rate with the backup on the log's own
+disk (780,065 a second against 1,245,244, the slowest write 543 to 829
+ms), and almost nothing with it on another disk
+(`backup-*.csv` in the same folder).
 
 In memory, per key written once and per later overwrite
-(`bench/memory.sh`, 200,000 keys):
+(`bench/memory.sh`, 200,000 keys, each written twice):
 
 | | A million keys, each written once | Each overwrite after that |
 |---|---|---|
-| Umbrachyx, history | about 0.8 GB | about 655 bytes |
-| Umbrachyx, latest-value table on a branch | about 0.7 GB | about 600 bytes |
-| Umbrachyx, plain table | about 0.13 GB | about 48 bytes |
-| Valkey | about 55 MB | about 16 bytes |
+| Umbrachyx, history | about 0.8 GB | about 610 to 630 bytes |
+| Umbrachyx, latest-value table on a branch | about 0.7 GB | about 580 to 610 bytes |
+| Umbrachyx, plain table | about 0.16 GB | 5 to 16 bytes |
+| Valkey | about 54 MB | about 16 bytes |
 
 Memory is still where a table with history is furthest behind: about 40
 times Valkey's per overwrite, 14 times per key. Valkey keeps only the
 current value of each key; Umbrachyx keeps every commit (who, why, when)
-and the values it replaced. A plain table keeps neither and comes to
-about 3 times Valkey's per overwrite and 2.3 times per key. With
-history, an overwrite was about 3.1 KB when first measured, when one commit in
-1,024 kept a whole tree; now only the head of each branch has
-one, and reading the whole state of an old commit rebuilds it from the
-nearer end of its history ([`docs/decisions.md`](docs/decisions.md), "The
-store"). A latest-value table keeps no past on `main`; on any other
-branch it keeps the cells the branch wrote, for merges, which is why it
-saves nothing here, where the server writes to a branch. Nothing is
-dropped from a history yet; a retention policy is designed but not built.
+and the values it replaced. A plain table keeps neither, and takes about
+what Valkey takes per overwrite and 2.9 times per key. A latest-value
+table keeps no past on `main`; on any other branch it keeps the cells
+the branch wrote, for merges, which is why it saves nothing here, where
+the server writes to a branch. Nothing is dropped from a history yet; a
+retention policy is designed but not built.
 
-The same server as first measured (2026-11-11), on this machine, a laptop and a Linux
-CI runner, with how each number was taken and what it does not show:
-[`docs/comparison.md`](docs/comparison.md). Since then, on this
-machine: one client's durable write went from 1.3 times fewer than
-Valkey's to 1.4 times more, one client's `GET` from 1.3 times slower to
-ahead by half, 50 clients' `GET`s from 1.9 times fewer to level, and an
-overwrite from about 3.1 KB to about 655 bytes. The raw output, machine and
-versions: [`bench/results/`](bench/results/) (this run in
-`2026-11-17-aws-m6id.xlarge/`, the ones before in
-`2026-11-16-aws-m6id.xlarge/`, `2026-11-14-aws-m6id.xlarge/` and
-`2026-11-12-aws-m6id.xlarge/`, the first in `2026-11-11-aws-m6id.xlarge/`).
-The scripts are in [`bench/`](bench/), and CI runs them against Valkey
-on every change.
+The same server as first measured (2026-11-11), on this machine, a
+laptop and a Linux CI runner, with how each number was taken and what it
+does not show: [`docs/comparison.md`](docs/comparison.md). The raw
+output, machine and versions: [`bench/results/`](bench/results/) (this
+run in `2026-12-07-aws-m6id.xlarge/`, 0.2.0's in
+`2026-11-17-aws-m6id.xlarge/`, the first in
+`2026-11-11-aws-m6id.xlarge/`). The scripts are in [`bench/`](bench/),
+and CI runs them against Valkey on every change.
 
 ## Robustness
 
 | Test | Runs | Result |
 |---|---|---|
-| Kill the server with SIGKILL while 16 clients send `SET`s (half pipelined) | 100 | 2,312,686 acknowledged, none lost |
-| Kill a process appending to the log | 1,000 | 75,868 acknowledged, none lost |
+| Kill the server with SIGKILL while 16 clients send `SET`s (half pipelined) | 100 | 2,590,671 acknowledged, none lost |
+| Kill a primary while it sends to a replica, in plain text and over TLS | 100 each | 1,806,130 acknowledged, every one on the replica |
+| Kill a process appending to the log | 1,000 | 79,158 acknowledged, none lost |
 | Simulated disk: power cuts tearing writes at any sector, failed syncs, bit flips | 10,000 seeds | 130,306 restarts; every acknowledged record back, 6,647 corruptions and 198 damaged file headers refused |
-| Simulated store: commits, branches, merges, reverts, approvals and rejections through crashes and a clock that goes back, with a second store following its log | 10,000 seeds | 596,193 commits, 152,028 restarts, 4,536 approvals, 10,530 rejections; every branch as acknowledged, every rejection kept; the follower never held a record the store did not, and ended with all 459,601 |
+| Simulated store: commits, branches, merges, reverts, approvals and rejections through crashes and a clock that goes back, with a replica following its log over a link that loses, delays, cuts and flips answers | 10,000 seeds | 596,193 commits, 152,028 restarts, 4,536 approvals, 10,530 rejections; every branch as acknowledged, every rejection kept; the replica never held a record the store did not, and ended with all 459,601 |
 | Simulated encrypted store: commits, erasures and failed key file writes through crashes | 10,000 seeds | 406,973 commits, 70,090 erasures, 120,619 restarts; every value as acknowledged, no erased value read again |
-| Simulated tables without history: puts answered before they are on disk and writes that wait for it, through failed syncs, crashes and power cuts, with a second store following the log | 10,000 seeds | 432,389 groups of puts answered early, 346,893 writes that waited, 180,718 restarts; 78,351 of them lost the last puts answered early and never anything else |
+| Simulated tables without history: puts answered before they are on disk and writes that wait for it, through failed syncs, crashes and power cuts, with a replica following the log | 10,000 seeds | 432,586 groups of puts answered early, 346,772 writes that waited, 180,642 restarts; 80,795 of them lost the last puts answered early and never anything else |
+| Simulated backups: commits and erasures while a backup runs, backups stopped part way, power cuts, restores | 10,000 seeds | 80,202 backups finished and 53,889 stopped part way; 115,061 restores to a finished backup and 13,778 to a stopped one's own moment, each checked against it |
+| Simulated keys sent to a replica, some lost, late, cut short or damaged on the way | 10,000 seeds | 563,213 commits, 51,145 erasures, 132,841 keys sent; at the end of 9,820 runs the replica read what its primary reads, and in the others it had stopped and said why |
 
 CI runs all of them on Linux and Windows for every change. The server test
 and the simulations were also run against deliberately broken versions
 (acknowledging before the write is durable, skipping a sync, misreading
 damage) and caught each of them. The table is the run on the AWS release
-machine on 2026-11-17
-([`bench/results/2026-11-17-aws-m6id.xlarge/robustness.txt`](bench/results/2026-11-17-aws-m6id.xlarge/robustness.txt));
-all of it passed the same day on the Google Cloud machine too.
-Earlier output: the runs before in
-[`bench/results/2026-11-14-aws-m6id.xlarge/robustness.txt`](bench/results/2026-11-14-aws-m6id.xlarge/robustness.txt) and
-[`bench/results/2026-11-12-aws-m6id.xlarge/robustness.txt`](bench/results/2026-11-12-aws-m6id.xlarge/robustness.txt),
+machine on 2026-12-07
+([`bench/results/2026-12-07-aws-m6id.xlarge/robustness.txt`](bench/results/2026-12-07-aws-m6id.xlarge/robustness.txt));
+all of it passed the same day on the Google Cloud machine too
+([`robustness.txt`](bench/results/2026-12-07-gcp-n2-standard-4/robustness.txt)).
+Earlier output: 0.2.0's in
+[`bench/results/2026-11-17-aws-m6id.xlarge/robustness.txt`](bench/results/2026-11-17-aws-m6id.xlarge/robustness.txt),
 the first on the same machine in
 [`bench/results/2026-11-11-aws-m6id.xlarge/robustness.txt`](bench/results/2026-11-11-aws-m6id.xlarge/robustness.txt),
 [`bench/results/2026-11-04/robustness.txt`](bench/results/2026-11-04/robustness.txt),
@@ -497,10 +481,12 @@ and for the encrypted store
 [`bench/results/2026-11-05-sealed/robustness.txt`](bench/results/2026-11-05-sealed/robustness.txt).
 
 Not tested yet: power cuts on real hardware (only simulated), runs longer
-than minutes, and more than one machine: a replica following its
-primary is tested on one machine and in simulation, and not measured.
-A restart replays the whole log: 57.5 s after five million writes to
-tables with history, 3.3 s after as many to a plain table.
+than minutes, and writes taken by more than one machine. A replica
+following its primary is tested by killing the primary on one machine
+and in simulation, and measured once on separate machines
+([`bench/results/2026-11-26-aws-replicated/`](bench/results/2026-11-26-aws-replicated/)).
+A restart replays the whole log: 31.3 s after five million writes to
+tables with history, 2.8 s after as many to a plain table.
 
 ## What it is for
 

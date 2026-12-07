@@ -1,0 +1,37 @@
+"server","row","per_second","p50_ms","p99_ms","max_ms","client_processors"
+"valkey, appendfsync everysec","8 clients, SET",150602.41,0.047,0.095,1.111,0.97
+"valkey, appendfsync everysec","64 clients, SET",147492.62,0.223,0.767,3.463,0.93
+"valkey, appendfsync everysec","256 clients, SET",141083.53,0.847,2.695,11.607,0.93
+"valkey, appendfsync everysec","1 client, SET",35473.57,0.031,0.047,0.231,0.44
+"valkey, appendfsync everysec","50 clients, 64 at a time, SET",698080.25,4.167,9.799,20.815,0.20
+"valkey, appendfsync everysec","50 clients, 16 at a time, GET",1099505.25,0.631,1.399,2.095,0.61
+"umbrachyx, plain-async table, synced within 1 s","8 clients, SET",112275.45,0.039,0.079,2.399,0.99
+"umbrachyx, plain-async table, synced within 1 s","64 clients, SET",135869.56,0.223,0.407,2.863,0.99
+"umbrachyx, plain-async table, synced within 1 s","256 clients, SET",138045.28,0.863,1.647,2.855,0.95
+"umbrachyx, plain-async table, synced within 1 s","1 client, SET",57208.24,0.015,0.031,0.791,0.51
+"umbrachyx, plain-async table, synced within 1 s","50 clients, 64 at a time, SET",1226241.50,2.199,6.911,10.687,0.41
+"umbrachyx, plain-async table, synced within 1 s","50 clients, 16 at a time, GET",1317523.00,0.319,0.583,1.271,0.98
+"valkey, appendfsync everysec","8 clients, SET",145208.12,0.047,0.095,1.183,0.96
+"valkey, appendfsync everysec","64 clients, SET",151285.92,0.223,0.815,3.919,0.95
+"valkey, appendfsync everysec","256 clients, SET",141683.19,0.839,1.655,6.335,0.95
+"valkey, appendfsync everysec","1 client, SET",34940.60,0.031,0.047,0.319,0.45
+"valkey, appendfsync everysec","50 clients, 64 at a time, SET",676589.94,4.255,10.015,22.191,0.21
+"valkey, appendfsync everysec","50 clients, 16 at a time, GET",1233045.62,0.543,0.775,1.767,0.70
+"umbrachyx, plain-async table, synced within 1 s","8 clients, SET",165380.38,0.031,0.063,1.487,0.98
+"umbrachyx, plain-async table, synced within 1 s","64 clients, SET",151515.16,0.199,0.391,2.167,0.99
+"umbrachyx, plain-async table, synced within 1 s","256 clients, SET",146113.39,0.815,1.671,4.367,0.95
+"umbrachyx, plain-async table, synced within 1 s","1 client, SET",59559.26,0.015,0.031,1.007,0.50
+"umbrachyx, plain-async table, synced within 1 s","50 clients, 64 at a time, SET",1243781.12,2.271,6.607,10.671,0.40
+"umbrachyx, plain-async table, synced within 1 s","50 clients, 16 at a time, GET",1280409.75,0.487,0.847,1.295,0.78
+"valkey, appendfsync everysec","8 clients, SET",145560.41,0.047,0.103,1.071,0.91
+"valkey, appendfsync everysec","64 clients, SET",145222.19,0.231,0.423,3.423,0.99
+"valkey, appendfsync everysec","256 clients, SET",141723.34,0.839,1.655,10.343,0.95
+"valkey, appendfsync everysec","1 client, SET",33772.38,0.031,0.047,0.207,0.46
+"valkey, appendfsync everysec","50 clients, 64 at a time, SET",661375.69,4.335,10.087,24.751,0.21
+"valkey, appendfsync everysec","50 clients, 16 at a time, GET",1166180.75,0.607,1.031,2.095,0.62
+"umbrachyx, plain-async table, synced within 1 s","8 clients, SET",113378.69,0.039,0.079,1.487,0.99
+"umbrachyx, plain-async table, synced within 1 s","64 clients, SET",148809.53,0.207,0.407,2.423,0.99
+"umbrachyx, plain-async table, synced within 1 s","256 clients, SET",116631.67,1.143,1.607,2.575,0.96
+"umbrachyx, plain-async table, synced within 1 s","1 client, SET",56561.09,0.015,0.031,0.831,0.52
+"umbrachyx, plain-async table, synced within 1 s","50 clients, 64 at a time, SET",1259445.75,2.135,6.479,10.399,0.42
+"umbrachyx, plain-async table, synced within 1 s","50 clients, 16 at a time, GET",1303780.88,0.327,0.647,3.135,0.97

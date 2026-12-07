@@ -1,0 +1,16 @@
+# started on Mon Dec  7 05:42:21 2026
+
+
+ Performance counter stats for process id '26113':
+
+          19407.87 msec task-clock                                                            
+            500056      context-switches                                                      
+            144375      cpu-migrations                                                        
+   <not supported>      cycles                                                                
+   <not supported>      instructions                                                          
+   <not supported>      cache-references                                                      
+   <not supported>      cache-misses                                                          
+   <not supported>      LLC-load-misses                                                       
+
+      11.163018562 seconds time elapsed
+

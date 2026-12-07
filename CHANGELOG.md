@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+## 0.3.0
+
+Backups, read-only followers and faster writes, on the single node of
+0.2.0. A later version still opens the log an earlier one wrote; the key
+file and the `UMBRA.*` commands may still change. Measured for release
+on 2026-12-07 on AWS and Google Cloud at commit `b42f862`
+(`bench/results/2026-12-07-aws-m6id.xlarge/`,
+`bench/results/2026-12-07-gcp-n2-standard-4/`, and with the client on a
+machine of its own `bench/results/2026-12-07-aws-two-machines/`); the
+commits after it change documents and the version number only. Every
+robustness test passed on both machines.
+
+What changed against 0.2.0 on the release machine: writes with history
+from 8 clients 1.6 times as many (43,346 a second), sent 64 at a time
+2.3 times (197,883); a `plain-async` table's writes from one client 2.0
+times (58,038) and sent 64 at a time 2.2 times (1,239,926), ahead of
+Valkey's `everysec` on every row once the client has a machine of its
+own; opening five million writes with history 31.3 s where it took
+57.5. Slower: one client's write with history, about 5% against the
+commit measured before cells entered the tree on a thread of their own,
+since each write now wakes that thread (issue #57); and a `SCAN` asked
+for while writes pour in takes up to 10 ms where it took up to 4.
+
 - **A change waiting names a hundred tables at most.** `UMBRA.PENDING`
   named every table a change touched; a change whose keys hold no `/`
   counts each key as a table, and a change of a million keys answered
@@ -149,8 +172,9 @@
   server that feeds replicas how many are asking now and how many of
   those hold fewer: of the replicas asking, not of every copy there is.
   A replica holding another log, more records than its primary, or
-  records its primary does not hold is sent nothing. For trials only:
-  nothing is measured on two machines yet.
+  records its primary does not hold is sent nothing. For trials:
+  measured once on separate machines
+  (`bench/results/2026-11-26-aws-replicated/`).
 - **TLS between a server and its replicas, and keys that travel on
   it.** `--replication-cert`, `--replication-key` and `--replication-ca`
   name three PEM files: the server's certificate, its private key, and
