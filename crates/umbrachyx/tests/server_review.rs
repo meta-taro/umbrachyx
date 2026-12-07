@@ -53,6 +53,15 @@ fn set(key: &str, value: &str) -> Edit {
 
 /// A server for the agent's branch, which holds one change to main's data.
 fn start(dir: &TempDir, root: &KeyPair) -> (Committer<FileStorage, SystemClock>, TcpStream) {
+    start_with(dir, root, vec![set("player/7/gems", "530")])
+}
+
+/// A server for the agent's branch, whose change is `edits`.
+fn start_with(
+    dir: &TempDir,
+    root: &KeyPair,
+    edits: Vec<Edit>,
+) -> (Committer<FileStorage, SystemClock>, TcpStream) {
     let storage = FileStorage::open(&dir.0.join("log")).expect("opens file");
     let mut store = Store::open(storage, SystemClock).expect("opens store");
     store
@@ -66,11 +75,7 @@ fn start(dir: &TempDir, root: &KeyPair) -> (Committer<FileStorage, SystemClock>,
         .create_branch(AGENT_BRANCH, MAIN_BRANCH)
         .expect("branches");
     store
-        .commit(
-            AGENT_BRANCH,
-            vec![set("player/7/gems", "530")],
-            by("agent:support", "ticket 8812"),
-        )
+        .commit(AGENT_BRANCH, edits, by("agent:support", "ticket 8812"))
         .expect("commits");
     let committer = Committer::start(store);
     let server = Server::new(AGENT_BRANCH, committer.writer(), committer.reader())
@@ -227,11 +232,53 @@ fn pending_lists_each_change_as_one_flat_element() {
             Resp::Integer(1)
         ])
     );
+    assert_eq!(field(change, "keys"), &Resp::Integer(1));
+    assert_eq!(field(change, "tables_more"), &Resp::Integer(0));
     assert_eq!(field(change, "main_moved"), &Resp::Integer(0));
     assert_eq!(field(change, "conflicts"), &Resp::Integer(0));
     assert!(matches!(field(change, "base"), Resp::Bulk(Some(base)) if base.len() == 64));
     assert!(matches!(field(change, "first"), Resp::Integer(_)));
     assert!(matches!(field(change, "last"), Resp::Integer(_)));
+}
+
+#[test]
+fn pending_names_the_tables_with_the_most_keys_and_counts_the_rest() {
+    let dir = TempDir::new("many-tables");
+    let root = KeyPair::new();
+    // 150 tables of one key each, and one of three keys whose name comes
+    // last, so it is kept for its keys and not its name.
+    let mut edits: Vec<Edit> = (0..150).map(|n| set(&format!("t{n:03}"), "x")).collect();
+    edits.extend((0..3).map(|n| set(&format!("zz/{n}"), "x")));
+    let (_committer, stream) = start_with(&dir, &root, edits);
+    let mut client = Client::new(stream);
+
+    let Resp::Array(changes) = client.ask(&["UMBRA.PENDING"]) else {
+        panic!("PENDING answers an array");
+    };
+
+    let change = &changes[0];
+    let Resp::Array(tables) = field(change, "tables") else {
+        panic!("tables is an array");
+    };
+    assert_eq!(
+        tables.len(),
+        2 * 100,
+        "a hundred tables, a name and a count each"
+    );
+    assert_eq!(
+        tables[0],
+        Resp::Bulk(Some("t000".to_owned())),
+        "in name order"
+    );
+    assert_eq!(tables[196], Resp::Bulk(Some("t098".to_owned())));
+    assert_eq!(
+        tables[198],
+        Resp::Bulk(Some("zz".to_owned())),
+        "the largest is kept"
+    );
+    assert_eq!(tables[199], Resp::Integer(3));
+    assert_eq!(field(change, "keys"), &Resp::Integer(153));
+    assert_eq!(field(change, "tables_more"), &Resp::Integer(51));
 }
 
 #[test]
