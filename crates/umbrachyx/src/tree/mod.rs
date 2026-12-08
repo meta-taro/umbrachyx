@@ -115,8 +115,24 @@ impl Tree {
         if entries.is_empty() {
             return self.clone();
         }
-        let (nodes, added) = insert_into(&self.root, self.height, &entries);
+        let (nodes, added) = insert_into(&self.root, self.height, &entries, None);
         Self::raise(nodes, self.height, self.len + added)
+    }
+
+    /// As [`Tree::insert_sorted`], and tells what each key of `entries`
+    /// held before, in their order: found on the way down that puts them
+    /// in, not by a walk of its own for each key.
+    pub fn insert_sorted_telling(&self, entries: &[(Bytes, Bytes)]) -> (Self, Vec<Option<&[u8]>>) {
+        debug_assert!(
+            entries.windows(2).all(|pair| pair[0].0 < pair[1].0),
+            "entries must be sorted by key with no key twice"
+        );
+        let mut before = Vec::with_capacity(entries.len());
+        if entries.is_empty() {
+            return (self.clone(), before);
+        }
+        let (nodes, added) = insert_into(&self.root, self.height, entries, Some(&mut before));
+        (Self::raise(nodes, self.height, self.len + added), before)
     }
 
     /// Removes `key` if present, returning a new version.
@@ -213,7 +229,15 @@ impl Tree {
 /// what they were, so are the places nodes end: each node on the way is
 /// replaced by one with the same keys, without working out the cuts again,
 /// and takes over the key index its predecessor built.
-fn insert_into(node: &Node, level: u32, batch: &[Entry]) -> (Vec<Arc<Node>>, usize) {
+///
+/// When `before` is given, what each key of the batch held is pushed to
+/// it, in the batch's order.
+fn insert_into<'a>(
+    node: &'a Node,
+    level: u32,
+    batch: &[Entry],
+    mut before: Option<&mut Vec<Option<&'a [u8]>>>,
+) -> (Vec<Arc<Node>>, usize) {
     match node {
         Node::Leaf { leaf, .. } => {
             // Where each key of the batch already is. When all of them
@@ -224,9 +248,12 @@ fn insert_into(node: &Node, level: u32, batch: &[Entry]) -> (Vec<Arc<Node>>, usi
                 .map_while(|(key, value)| Some((leaf.search(key).ok()?, &**value)))
                 .collect();
             if places.len() == batch.len() {
+                if let Some(before) = before {
+                    before.extend(places.iter().map(|(at, _)| Some(leaf.value(*at))));
+                }
                 return (vec![Node::of_leaf(leaf.with_values(&places))], 0);
             }
-            let (merged, added) = merge_sorted(leaf, batch);
+            let (merged, added) = merge_sorted(leaf, batch, before);
             (cut_leaves(merged.into_iter()), added)
         }
         Node::Internal { children, .. } => {
@@ -250,7 +277,8 @@ fn insert_into(node: &Node, level: u32, batch: &[Entry]) -> (Vec<Arc<Node>>, usi
                     rest.partition_point(|(key, _)| *key <= child.last_key)
                 };
                 let (here, after) = rest.split_at(take);
-                let (replaced, count) = insert_into(&child.node, level - 1, here);
+                let (replaced, count) =
+                    insert_into(&child.node, level - 1, here, before.as_deref_mut());
                 new_children.extend(replaced.into_iter().map(Child::of));
                 added += count;
                 rest = after;
@@ -268,7 +296,13 @@ fn insert_into(node: &Node, level: u32, batch: &[Entry]) -> (Vec<Arc<Node>>, usi
 /// A leaf's entries and a batch's, both sorted, as one sorted run; on a
 /// key in both, the batch wins. Also returns how many of the batch's keys
 /// were not in the leaf.
-fn merge_sorted<'a>(old: &'a node::Leaf, new: &'a [Entry]) -> (Vec<(Bytes, &'a [u8])>, usize) {
+/// When `before` is given, what each key of the batch held in the leaf
+/// is pushed to it.
+fn merge_sorted<'a: 'b, 'b>(
+    old: &'a node::Leaf,
+    new: &'b [Entry],
+    mut before: Option<&mut Vec<Option<&'a [u8]>>>,
+) -> (Vec<(Bytes, &'b [u8])>, usize) {
     let mut merged = Vec::with_capacity(old.len() + new.len());
     let mut old = old.entries().peekable();
     let mut new = new.iter().peekable();
@@ -280,13 +314,19 @@ fn merge_sorted<'a>(old: &'a node::Leaf, new: &'a [Entry]) -> (Vec<(Bytes, &'a [
             (None, Some(_)) => Ordering::Greater,
             (Some((key, _)), Some((other, _))) => key.cmp(&other),
         };
+        let mut held = None;
         if order != Ordering::Greater {
             let (key, value) = old.next().expect("peeked");
             if order == Ordering::Less {
                 merged.push((key.clone(), value));
+            } else {
+                held = Some(value);
             }
         }
         if order != Ordering::Less {
+            if let Some(before) = before.as_deref_mut() {
+                before.push(held);
+            }
             let (key, value) = new.next().expect("peeked");
             merged.push((key.clone(), &**value));
             added += usize::from(order == Ordering::Greater);

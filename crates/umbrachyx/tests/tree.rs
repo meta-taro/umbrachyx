@@ -392,3 +392,28 @@ fn overwriting_existing_keys_keeps_the_shape_and_reads_the_new_values() {
         }
     }
 }
+
+#[test]
+fn an_insert_tells_what_each_key_held_before() {
+    for seed in 0..20 {
+        let mut rng = Rng(seed);
+        let model = starting_model(&mut rng, 4_000);
+        let tree = build(&model);
+        let mut batch: Model = BTreeMap::new();
+        for _ in 0..rng.below(600) + 1 {
+            batch.insert(key(rng.below(5_000)), value(&mut rng));
+        }
+        let batch: Vec<(Bytes, Bytes)> = batch.into_iter().collect();
+
+        let (told, before) = tree.insert_sorted_telling(&batch);
+
+        let expected: Vec<Option<&[u8]>> = batch
+            .iter()
+            .map(|(key, _)| model.get(key).map(|value| &**value))
+            .collect();
+        assert_eq!(before, expected, "seed {seed}");
+        let plain = tree.insert_sorted(batch.clone());
+        assert_eq!(told.root_hash(), plain.root_hash(), "seed {seed}");
+        assert_eq!(told.len(), plain.len(), "seed {seed}");
+    }
+}
