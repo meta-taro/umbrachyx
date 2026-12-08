@@ -104,6 +104,17 @@ impl Hamt {
         }
     }
 
+    /// Inserts or replaces in this version. Nodes nobody else holds are
+    /// changed where they are; a node another version shares is copied,
+    /// so every other version is unchanged as with [`Hamt::insert`]. The
+    /// cells a branch holds beside its tree are one version written
+    /// many times between copies, and copying a node for each write was
+    /// most of what a write cost there.
+    pub fn put(&mut self, key: Bytes, value: Bytes) {
+        let added = put(&mut self.root, 0, (key_hash(&key), key, value));
+        self.len += usize::from(added);
+    }
+
     /// Removes `key` if present, returning a new version.
     pub fn remove(&self, key: &[u8]) -> Self {
         match remove(&self.root, 0, key_hash(key), key) {
@@ -280,6 +291,44 @@ fn insert(node: &Node, depth: u32, entry: Entry) -> (Arc<Node>, bool) {
             };
             let len = len + usize::from(added);
             (Arc::new(Node::Branch { children, len }), added)
+        }
+    }
+}
+
+/// Puts `entry` into `node`, changing it where it is if nobody else
+/// holds it, and tells whether its key is new.
+fn put(node: &mut Arc<Node>, depth: u32, entry: Entry) -> bool {
+    let Some(owned) = Arc::get_mut(node) else {
+        let (copy, added) = insert(node, depth, entry);
+        *node = copy;
+        return added;
+    };
+    match owned {
+        Node::Leaf(entries) => {
+            match entries.binary_search_by(|e| order(e, entry.0, &entry.1)) {
+                Ok(index) => {
+                    entries[index] = entry;
+                    return false;
+                }
+                Err(index) => entries.insert(index, entry),
+            }
+            if entries.len() > BUCKET && depth < MAX_DEPTH {
+                let entries = std::mem::take(entries);
+                *node = build(entries, depth);
+            }
+            true
+        }
+        Node::Branch { children, len } => {
+            let slot = slot(entry.0, depth);
+            let added = match children.binary_search_by_key(&slot, |(s, _)| *s) {
+                Ok(index) => put(&mut children[index].1, depth + 1, entry),
+                Err(index) => {
+                    children.insert(index, (slot, Arc::new(Node::Leaf(vec![entry]))));
+                    true
+                }
+            };
+            *len += usize::from(added);
+            added
         }
     }
 }

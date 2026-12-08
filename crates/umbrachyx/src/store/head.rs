@@ -167,7 +167,7 @@ impl Head {
             }
         }
         for (key, cell) in cells {
-            self.waiting.cells = self.waiting.cells.insert(key, cell);
+            self.waiting.cells.put(key, cell);
         }
     }
 
