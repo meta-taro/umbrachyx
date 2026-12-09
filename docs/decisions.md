@@ -905,9 +905,12 @@ checker to hold the shared secret that mints tokens.
   | the tree thread's | 414–431 | 378–393 |
 
   On the laptop itself, whose syncs take more than half of the writing
-  thread's time, 203,874–211,730 became 207,297–218,962. No x86 machine
-  was measured; BLAKE3 runs other code there, so the parts differ in
-  size.
+  thread's time, 203,874–211,730 became 207,297–218,962. On an x86 CI
+  runner (AMD EPYC 9V74), each side in turn on the one runner,
+  227,998–231,107 became 268,745–273,935 and the writing thread did 17%
+  less; a table without history, which names and places every commit
+  too, went from 629,921–650,830 to 756,430–774,893. The release
+  machines have not measured it.
 
   **Measured, not taken: larger batches into the tree.** The tree
   thread takes whatever cells wait the moment it has brought a tree,

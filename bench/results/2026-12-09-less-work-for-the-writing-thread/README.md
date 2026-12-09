@@ -19,10 +19,14 @@ having cells enter the tree in larger batches, which was not taken.
   disk takes most of the writing thread's time there, so less work
   between syncs shows little.
 
-No x86 machine was measured. BLAKE3 compresses a block with SSE4.1 or
-AVX2 there and with portable code on these, so the parts differ in
-size: the share of naming a commit, in particular, is not known for
-the release machines.
+- A shared GitHub Actions runner: 4 processors (AMD EPYC 9V74, x86),
+  Ubuntu 24.04 (`ci-x86-machine.txt`). Both builds ran on the one
+  runner in turns, three rounds, a fresh log each time: a million keys
+  written, then `valkey-benchmark` `SET`s with 32-byte values. CI
+  runners differ by about a third from one to the next, so only the
+  two sides of this run are compared with each other.
+
+The release machines were not measured.
 
 ## Files
 
@@ -35,6 +39,7 @@ folder.
 | `container-rest-trial.txt` | `SCAN=1 ab.sh 1 after-resting` with `UMBRACHYX_REST_MS` set to each value: the change with `rest-trial.patch`, one round each. The last three numbers are a `SCAN 0 COUNT 10` asked 200 times while writes pour in: the average, the 95th and the 99th percentile, in milliseconds |
 | `container-threshold-trial.txt` | A first trial, on `be961c6`: the number of cells that must wait before they are handed over while writes are queued (`ENTER_TOGETHER`, 8,192) read from the environment as `T`, one round each with an earlier form of `ab.sh` (`set_p64` is writes a second, `all_ticks` the whole server; these `SCAN`s were asked during three million more writes). The last four lines are two more runs that also counted what entered the tree: how many times cells entered, how many cells in all, and the microseconds that took |
 | `rest-trial.patch` | The trial: once the tree thread has brought a tree, it rests that many milliseconds before it takes the cells written meanwhile |
+| `ci-x86-ab.csv` | On the CI runner, each side in turn: the row, writes a second, and the processor ticks of the writing thread (`resp_commits`) and the tree thread over it. `history-p64` is 50 clients sending 64 at a time to a table with history, `history-c64` and `history-c8` are 64 and 8 clients sending one at a time, `plain-p64` is the first row on a table without history |
 | `laptop-ab.txt` | The same row on the laptop, three rounds in turn, writes a second only (macOS has no `/proc`) |
 | `laptop-commit-cost.txt` | `commit_cost 1000000 2000000 sealed 3200 8192`, each side three times in turn: nanoseconds a commit of one key costs in the process, with no disk and no thread, cells entering the tree once more than 8,192 wait |
 | `laptop-naming-a-commit.txt` | `cargo test --release -p umbrachyx --lib what_naming_a_commit_costs -- --ignored --nocapture`: nanoseconds to name a write of one key with its fields hashed one by one and gathered, three runs of two million |
@@ -61,6 +66,25 @@ In the container, three rounds:
   so it does not show the lookup among them that the change removes.
 - **Naming a commit of one key**: 325–330 ns field by field, 285–287
   gathered.
+
+On the x86 CI runner, three rounds:
+
+| | before | after |
+|---|---|---|
+| history, 50 clients sending 64 at a time | 227,998 / 231,107 / 230,548 | 268,745 / 273,935 / 272,777 |
+| writing thread, ticks | 777 / 757 / 764 | 641 / 607 / 641 |
+| tree thread | 842 / 835 / 838 | 730 / 712 / 722 |
+| history, 64 clients | 46,397 / 46,118 / 46,218 | 45,753 / 46,860 / 46,062 |
+| history, 8 clients | 25,994 / 25,374 / 25,733 | 25,654 / 25,484 / 25,329 |
+| plain, 50 clients sending 64 at a time | 629,921 / 642,261 / 650,830 | 774,893 / 756,430 / 770,416 |
+| writing thread, ticks | 267 / 262 / 264 | 212 / 214 / 214 |
+
+- **18% more writes a second with history**, and the writing thread
+  does 17% less, as in the container.
+- **The table without history gains as much** (18 to 23%): it names
+  and places every commit too, and its writing thread does 20% less.
+- The rows with one write per client in flight wait for the disk and
+  do not move.
 
 ### Resting before the next cells (not taken)
 

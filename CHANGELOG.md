@@ -10,7 +10,9 @@
   the tree. In a Linux container with 2 processors, `SET`s sent 64 at a
   time from 50 clients went from 400,240–423,819 a second to
   470,146–479,846; on a laptop, where the disk decides, from
-  203,874–211,730 to 207,297–218,962
+  203,874–211,730 to 207,297–218,962; on an x86 CI runner, from
+  227,998–231,107 to 268,745–273,935, and to a table without history
+  from 629,921–650,830 to 756,430–774,893
   (`bench/results/2026-12-09-less-work-for-the-writing-thread/`). Not
   measured on the release machines yet. Commit names and the log are
   unchanged.
