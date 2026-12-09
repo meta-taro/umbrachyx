@@ -855,6 +855,86 @@ checker to hold the shared secret that mints tokens.
   viewer would have to ask again per change. **Look again if** changes
   with more than a hundred tables become usual and people need the
   small ones: an argument for a branch's whole list would do.
+- **The thread that writes does less for each write** (2026-12-09;
+  measured, taken). With 50 clients sending writes 64 at a time to a
+  table that keeps its history, one thread applies every commit, and
+  the server answers as many writes a second as that thread gets
+  through: in every trial the rate followed its processor time. A
+  profile of it in a Linux container with 2 processors showed four
+  things done for every write that need not be:
+  - **The fingerprint of the key a value is sealed under was worked
+    out again for every value**, a BLAKE3 key derivation, to find the
+    key's cipher by it. The sealer finds a subject's cipher by the
+    subject and keeps the fingerprint beside it; erasing the subject
+    drops both. Sealing was 13% of a commit and is under 5% (a profile
+    of `commit_cost` on a laptop).
+  - **A commit's name was hashed a field at a time**, two dozen calls
+    for a write of one key. The fields are gathered and hashed in one
+    call, and a commit over 1 KiB is fed as it comes. The bytes hashed
+    are the same: a test names commits both ways, since a name that
+    changed would leave every log written so far with commits nobody
+    can find. 325–330 ns became 285–287 for such a commit on a laptop.
+  - **The table of commits hashed each 32-byte name again**, with
+    SipHash, twice a commit. A name is a BLAKE3 hash of fields that
+    include a time from the store's own clock and the name of the
+    commit before, so its bits are even and nobody who sends a commit
+    chooses them: the table places a commit by eight bytes of its name.
+    **Look again if** commits are ever taken from a sender who also
+    sets their time and parent.
+  - **Every key written was looked for among the cells handed over to
+    the tree thread**, to name the commit that wrote the cell before,
+    and nearly always was not among them: 8% of the thread's time.
+    Only the cells that wait are asked. The first cell of a key among
+    those learns what it replaced when it goes in, as it did already
+    when the cell before was in the tree; by then the cells handed
+    over are. Asked sooner, the store looks among the cells handed
+    over itself. The cell it finds there is the newest of its key in
+    that batch, so it is what the asked cell replaced only if an
+    earlier commit wrote it, which the commits' depths on the branch
+    tell; if not, the asked cell is in that batch itself and replaced
+    the tree's.
+
+  In the container, a server of each build in turn on a fresh log,
+  three rounds
+  ([`bench/results/2026-12-09-less-work-for-the-writing-thread/`](../bench/results/2026-12-09-less-work-for-the-writing-thread/)):
+
+  | | before | after |
+  |---|---|---|
+  | `SET`s sent 64 at a time from 50 clients, a second | 400,240–423,819 | 470,146–479,846 |
+  | the writing thread's processor time over two million of them, ticks | 349–355 | 294–299 |
+  | the tree thread's | 414–431 | 378–393 |
+
+  On the laptop itself, whose syncs take more than half of the writing
+  thread's time, 203,874–211,730 became 207,297–218,962. On an x86 CI
+  runner (AMD EPYC 9V74), each side in turn on the one runner,
+  227,998–231,107 became 268,745–273,935 and the writing thread did 17%
+  less; a table without history, which names and places every commit
+  too, went from 629,921–650,830 to 756,430–774,893. The release
+  machines have not measured it.
+
+  **Measured, not taken: larger batches into the tree.** The tree
+  thread takes whatever cells wait the moment it has brought a tree,
+  7,400 to 7,900 at a time under that load, each nearly always alone in
+  its leaf and paying for a copy of it. The 8,192 cells that must wait
+  before a hand-over do not decide that: set as high as 524,288, the
+  same number entered at a time, since any cell is handed over once
+  nothing is queued. Having the thread rest 100 ms first halved its
+  processor time (352 ticks to 177) and one second took two thirds off
+  (113), but the writing thread's went from 294 to 342 and to 453:
+  every write looks its key up among the cells that wait and puts its
+  cell there, and the more wait the less of that map is in the
+  processor's cache. Writes a second fell from 480,077 to 448,934 and
+  to 365,230, and a `SCAN` asked meanwhile took 10.5 ms and 171 ms at
+  worst where it took 3.2.
+
+  **Not built: putting cells into the tree on several threads.** The
+  tree thread is not what the rate waits for, as the rest shows: with
+  half its work gone the rate did not rise. Splitting a batch over
+  threads would bring each tree sooner and take no work away, on
+  machines where the client, the serving threads and these two already
+  fill four processors. **Look again if** the writing thread is made
+  cheap enough that cells pile up beside the tree, or its bound of
+  about a million waiting cells is reached.
 - **No hash index of current values beside the tree** (measured, not
   taken). A table that keeps its history answers a `GET` by walking the
   prolly tree; an index of current values would answer it with one

@@ -151,6 +151,73 @@ fn cells_written_while_others_enter_are_read_ahead_of_them() {
     assert_eq!(store.history(MAIN_BRANCH, b"b").len(), 2);
 }
 
+/// The commits that changed `key`, newest first.
+fn writers(store: &TickStore, key: &str) -> Vec<CommitId> {
+    let history = store.history(MAIN_BRANCH, key.as_bytes());
+    history.iter().map(|cell| cell.changed_by).collect()
+}
+
+/// A key written twice among the cells handed over and twice more behind
+/// them: each cell names the one before it whether that one is in the
+/// tree, on its way in, or waiting, and whichever of them have gone in.
+#[test]
+fn the_history_of_a_key_written_while_its_cells_enter_keeps_its_order() {
+    let dir = TempDir::new("order");
+    let mut store = open_waiting(&dir.log("log"));
+    let commit = |store: &mut TickStore, value: &str| {
+        let edits = vec![set("a", value), set(&format!("other{value}"), value)];
+        store
+            .commit(MAIN_BRANCH, edits, by(value))
+            .expect("commits")
+    };
+    let in_tree = commit(&mut store, "0");
+    store.settle();
+    let first_out = commit(&mut store, "1");
+    let last_out = commit(&mut store, "2");
+    let entering = store.hand_cells_over().expect("cells wait");
+    let first_behind = commit(&mut store, "3");
+    let last_behind = commit(&mut store, "4");
+    let order = [last_behind, first_behind, last_out, first_out, in_tree];
+
+    assert_eq!(writers(&store, "a"), order, "while the first cells are out");
+    for (at, id) in order.iter().enumerate() {
+        let value = (order.len() - 1 - at).to_string();
+        assert_eq!(
+            store.get_at(id, b"a").expect("reads").as_deref(),
+            Some(value.as_bytes())
+        );
+    }
+    drop(store.take_in_entered(entering.enter()));
+    assert_eq!(writers(&store, "a"), order, "once they are in");
+    let behind = store.hand_cells_over().expect("cells wait");
+    assert_eq!(writers(&store, "a"), order, "while the later cells are out");
+    drop(store.take_in_entered(behind.enter()));
+    assert_eq!(writers(&store, "a"), order, "once every cell is in");
+    assert_eq!(store.cells_waiting(), 0);
+}
+
+/// As above, with every cell put in at once while the first are out.
+#[test]
+fn the_history_of_a_key_keeps_its_order_when_cells_out_are_settled_here() {
+    let dir = TempDir::new("order-settled");
+    let mut store = open_waiting(&dir.log("log"));
+    let commit = |store: &mut TickStore, value: &str| {
+        store
+            .commit(MAIN_BRANCH, vec![set("a", value)], by(value))
+            .expect("commits")
+    };
+    let first_out = commit(&mut store, "1");
+    let entering = store.hand_cells_over().expect("cells wait");
+    let first_behind = commit(&mut store, "2");
+    let last_behind = commit(&mut store, "3");
+    let order = [last_behind, first_behind, first_out];
+
+    store.settle();
+    assert_eq!(writers(&store, "a"), order);
+    drop(store.take_in_entered(entering.enter()));
+    assert_eq!(writers(&store, "a"), order, "the tree brought late is left");
+}
+
 #[test]
 fn a_tree_made_of_cells_that_entered_another_way_is_left() {
     let dir = TempDir::new("left");

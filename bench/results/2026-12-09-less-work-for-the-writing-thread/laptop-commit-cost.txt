@@ -1,0 +1,6 @@
+before keys=1000000 sealed=true group=3200 waiting=8192 commit_ns=2668 view_ns=94
+after keys=1000000 sealed=true group=3200 waiting=8192 commit_ns=2395 view_ns=100
+before keys=1000000 sealed=true group=3200 waiting=8192 commit_ns=2707 view_ns=93
+after keys=1000000 sealed=true group=3200 waiting=8192 commit_ns=2404 view_ns=100
+before keys=1000000 sealed=true group=3200 waiting=8192 commit_ns=2672 view_ns=94
+after keys=1000000 sealed=true group=3200 waiting=8192 commit_ns=2400 view_ns=100

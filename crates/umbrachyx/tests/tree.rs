@@ -417,3 +417,31 @@ fn an_insert_tells_what_each_key_held_before() {
         assert_eq!(told.len(), plain.len(), "seed {seed}");
     }
 }
+
+#[test]
+fn a_large_batch_into_a_large_tree_matches_the_model() {
+    for seed in 0..6 {
+        let mut rng = Rng(seed);
+        let model = starting_model(&mut rng, 120_000);
+        let tree = build(&model);
+        let mut batch: Model = BTreeMap::new();
+        for _ in 0..rng.below(40_000) + 20_000 {
+            batch.insert(key(rng.below(150_000)), value(&mut rng));
+        }
+        let batch: Vec<(Bytes, Bytes)> = batch.into_iter().collect();
+
+        let (told, before) = tree.insert_sorted_telling(&batch);
+
+        let expected: Vec<Option<&[u8]>> = batch
+            .iter()
+            .map(|(key, _)| model.get(key).map(|value| &**value))
+            .collect();
+        assert_eq!(before, expected, "seed {seed}");
+        let mut after = model.clone();
+        after.extend(batch.iter().cloned());
+        assert_eq!(told.root_hash(), build(&after).root_hash(), "seed {seed}");
+        assert_eq!(told.len(), after.len(), "seed {seed}");
+        let plain = tree.insert_sorted(batch.clone());
+        assert_eq!(plain.root_hash(), told.root_hash(), "seed {seed}");
+    }
+}

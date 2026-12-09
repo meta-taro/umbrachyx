@@ -1,0 +1,18 @@
+T=8192
+1,split-proto.bin,set_p64=398565.16,writer_ticks=351,tree_ticks=416,all_ticks=856,scan_ms=0.723,2.087,3.351
+T=32768
+1,split-proto.bin,set_p64=415541.22,writer_ticks=359,tree_ticks=408,all_ticks=839,scan_ms=0.559,1.527,2.719
+T=65536
+1,split-proto.bin,set_p64=416493.12,writer_ticks=353,tree_ticks=413,all_ticks=839,scan_ms=0.475,1.223,2.135
+T=131072
+1,split-proto.bin,set_p64=420168.06,writer_ticks=354,tree_ticks=428,all_ticks=858,scan_ms=0.574,2.031,2.815
+T=262144
+1,split-proto.bin,set_p64=387221.69,writer_ticks=379,tree_ticks=449,all_ticks=908,scan_ms=0.600,1.543,2.903
+T=524288
+1,split-proto.bin,set_p64=407497.97,writer_ticks=361,tree_ticks=430,all_ticks=865,scan_ms=0.597,2.423,3.447
+T=8192
+1,split-proto.bin,set_p64=400881.94,writer_ticks=365,tree_ticks=419,all_ticks=862
+batches 404 cells 2987700 firsts 2963147 us 5485174 small 3 us/cell 1.83592
+T=262144
+1,split-proto.bin,set_p64=409584.28,writer_ticks=363,tree_ticks=421,all_ticks=855
+batches 376 cells 2986656 firsts 2960800 us 6018974 small 1 us/cell 2.01529
