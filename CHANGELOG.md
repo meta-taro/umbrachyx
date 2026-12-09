@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Writes with history sent many at a time cost the writing thread
+  less.** The thread that applies commits no longer works out a key's
+  fingerprint for every value it seals, hashes a commit's name in one
+  call, places a commit in its table by the first bytes of its name,
+  and no longer looks every key up among the cells on their way into
+  the tree. In a Linux container with 2 processors, `SET`s sent 64 at a
+  time from 50 clients went from 400,240–423,819 a second to
+  470,146–479,846; on a laptop, where the disk decides, from
+  203,874–211,730 to 207,297–218,962
+  (`bench/results/2026-12-09-less-work-for-the-writing-thread/`). Not
+  measured on the release machines yet. Commit names and the log are
+  unchanged.
+
 ## 0.3.0
 
 Backups, read-only followers and faster writes, on the single node of

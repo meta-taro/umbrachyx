@@ -91,10 +91,14 @@ impl Keyring {
 pub(crate) struct Sealer {
     keys: Keys<Box<dyn KeyStorage + Send>>,
     ring: Ring,
-    /// The cipher of each key sealed with so far. Setting one up expands
-    /// the key, which costs more than sealing a short value; and a key
-    /// here is already in the ring, so sealing takes no lock.
-    ciphers: HashMap<Fingerprint, Siv>,
+    /// The cipher of each subject sealed for so far, with the
+    /// fingerprint of its key. Setting one up expands the key, which
+    /// costs more than sealing a short value; and a key here is already
+    /// in the ring, so sealing takes no lock. Found by subject: by
+    /// fingerprint, every value sealed paid for the fingerprint of its
+    /// key again, a BLAKE3 key derivation that was a quarter of what
+    /// sealing 32 bytes took.
+    ciphers: HashMap<Vec<u8>, (Fingerprint, Siv)>,
 }
 
 impl Sealer {
@@ -159,20 +163,28 @@ impl Sealer {
     /// Seals `value` for `key`, making its subject's key first if needed.
     pub(crate) fn seal(&mut self, key: &[u8], value: &[u8]) -> Result<Vec<u8>, KeyError> {
         let subject = subject(key);
+        if !self.ciphers.contains_key(subject) {
+            self.set_up_cipher(subject)?;
+        }
+        let (print, cipher) = self.ciphers.get_mut(subject).expect("just put there");
+        Ok(seal_with(cipher, print, key, value))
+    }
+
+    /// Sets up the cipher of the subject's key, making the key first if
+    /// it has none. Kept until the subject is erased.
+    fn set_up_cipher(&mut self, subject: &[u8]) -> Result<(), KeyError> {
         let subject_key = self.keys.key_for(subject)?;
         let print = fingerprint(&subject_key);
-        if !self.ciphers.contains_key(&print) {
-            if self.ciphers.len() >= MAX_CIPHERS {
-                self.ciphers.clear();
-            }
-            self.ring.write().insert(print, subject_key);
-            // After the key is in the ring: whoever finds the subject
-            // here finds its key there.
-            self.ring.note_subject(subject, print);
-            self.ciphers.insert(print, cipher_of(&subject_key));
+        if self.ciphers.len() >= MAX_CIPHERS {
+            self.ciphers.clear();
         }
-        let cipher = self.ciphers.get_mut(&print).expect("just put there");
-        Ok(seal_with(cipher, &print, key, value))
+        self.ring.write().insert(print, subject_key);
+        // After the key is in the ring: whoever finds the subject
+        // here finds its key there.
+        self.ring.note_subject(subject, print);
+        self.ciphers
+            .insert(subject.to_vec(), (print, cipher_of(&subject_key)));
+        Ok(())
     }
 }
 
@@ -209,7 +221,7 @@ impl Sealer {
         // After the key has left the ring, so a reader that sees the new
         // count and drops its ciphers cannot find the key there again.
         self.ring.erasures.fetch_add(1, Ordering::SeqCst);
-        self.ciphers.remove(key);
+        self.ciphers.remove(subject);
         self.keys.erase(subject).map(drop)
     }
 

@@ -1,0 +1,118 @@
+diff --git a/crates/umbrachyx/src/store/committer.rs b/crates/umbrachyx/src/store/committer.rs
+index 1312ec3..634a8d7 100644
+--- a/crates/umbrachyx/src/store/committer.rs
++++ b/crates/umbrachyx/src/store/committer.rs
+@@ -225,19 +225,27 @@ impl<S: Storage, C: Clock> Core<S, C> {
+     }
+ 
+     /// Takes in a tree the thread for it made, has readers read it, and
+-    /// returns the cells that waited meanwhile, for the thread to put in
++    /// returns whether cells waited meanwhile, for the thread to put in
+     /// next.
+-    fn take_in_entered(&self, entered: Entered) -> Option<Entering> {
++    fn take_in_entered(&self, entered: Entered) -> bool {
+         let mut held = lock(&self.store);
+-        let store = held.as_mut()?;
++        let Some(store) = held.as_mut() else {
++            return false;
++        };
+         let let_go = store.take_in_entered(entered);
+-        let next = self.tree.get()?.next(store, !self.turns.has_queued());
++        let has_more = self.tree.get().is_some_and(|tree| tree.has_more(store));
+         self.publish(store);
+         drop(held);
+         // Dropped with the store let go: it may take as long as the
+         // tree took to make.
+         drop(let_go);
+-        next
++        has_more
++    }
++
++    /// The cells beside the trees, for the thread that puts them in.
++    fn cells_for_the_tree(&self) -> Option<Entering> {
++        let mut held = lock(&self.store);
++        self.tree.get()?.next(held.as_mut()?)
+     }
+ 
+     /// Writes everything queued. The caller holds the turn.
+diff --git a/crates/umbrachyx/src/store/committer/tree.rs b/crates/umbrachyx/src/store/committer/tree.rs
+index 5e6a88e..8ad9a7f 100644
+--- a/crates/umbrachyx/src/store/committer/tree.rs
++++ b/crates/umbrachyx/src/store/committer/tree.rs
+@@ -31,7 +31,7 @@ use std::sync::{Mutex, Weak};
+ use super::Core;
+ use super::turns::lock;
+ use crate::log::Storage;
+-use crate::store::{Clock, Entering, Store};
++use crate::store::{Clock, Entered, Entering, Store};
+ 
+ /// How many cells wait before they are handed over while more writes
+ /// are queued. While the thread is at work the cells written wait for
+@@ -83,15 +83,8 @@ impl TreeHand {
+                 for mut entering in jobs {
+                     // Until no cell waits: nobody else brings the store
+                     // the next ones when no write follows.
+-                    loop {
+-                        let entered = entering.enter();
+-                        let Some(core) = gone.0.upgrade() else {
+-                            return;
+-                        };
+-                        match core.take_in_entered(entered) {
+-                            Some(next) => entering = next,
+-                            None => break,
+-                        }
++                    while let Some(next) = bring(&gone.0, entering.enter()) {
++                        entering = next;
+                     }
+                 }
+             })
+@@ -125,15 +118,19 @@ impl TreeHand {
+         self.is_out.store(true, Ordering::Relaxed);
+     }
+ 
+-    /// The thread brought a tree and `store` took it in: the cells that
+-    /// waited meanwhile, for the thread to go on with, if they are for
+-    /// it by the same rule. The caller holds the store.
+-    pub(super) fn next<S: Storage, C: Clock>(
+-        &self,
+-        store: &mut Store<S, C>,
+-        is_idle: bool,
+-    ) -> Option<Entering> {
+-        let next = Self::next_cells(store, is_idle);
++    /// The thread brought a tree and `store` took it in: whether cells
++    /// were written meanwhile, for the thread to take after its rest.
++    /// The caller holds the store.
++    pub(super) fn has_more<S: Storage, C: Clock>(&self, store: &Store<S, C>) -> bool {
++        let has_more = store.cells_waiting() > 0;
++        self.is_out.store(has_more, Ordering::Relaxed);
++        has_more
++    }
++
++    /// The thread has rested: the cells that wait, for it to go on
++    /// with. The caller holds the store.
++    pub(super) fn next<S: Storage, C: Clock>(&self, store: &mut Store<S, C>) -> Option<Entering> {
++        let next = store.hand_cells_over();
+         self.is_out.store(next.is_some(), Ordering::Relaxed);
+         next
+     }
+@@ -151,3 +148,20 @@ impl TreeHand {
+         None
+     }
+ }
++
++/// Brings the store the tree made and, if cells were written meanwhile,
++/// rests and returns them. `None` if none wait or the store is gone.
++fn bring<S, C>(core: &Weak<Core<S, C>>, entered: Entered) -> Option<Entering>
++where
++    S: Storage + Send + 'static,
++    C: Clock + Send + 'static,
++{
++    if !core.upgrade()?.take_in_entered(entered) {
++        return None;
++    }
++    // PROTOTYPE: rest from the environment.
++    static R: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
++    let rest = *R.get_or_init(|| std::env::var("UMBRACHYX_REST_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
++    std::thread::sleep(std::time::Duration::from_millis(rest));
++    core.upgrade()?.cells_for_the_tree()
++}

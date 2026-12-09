@@ -1,0 +1,6 @@
+1,before,sets=400240.12,writer_ticks=353,tree_ticks=431,server_ticks=874
+1,after,sets=470145.72,writer_ticks=297,tree_ticks=390,server_ticks=762
+2,before,sets=418848.16,writer_ticks=355,tree_ticks=414,server_ticks=840
+2,after,sets=471031.59,writer_ticks=299,tree_ticks=393,server_ticks=763
+3,before,sets=423818.62,writer_ticks=349,tree_ticks=415,server_ticks=835
+3,after,sets=479846.44,writer_ticks=294,tree_ticks=378,server_ticks=745

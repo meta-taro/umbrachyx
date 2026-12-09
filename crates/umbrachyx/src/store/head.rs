@@ -13,6 +13,12 @@
 //! with no cell waiting that is in the tree, and looking there for each
 //! write on its own is one more walk down it. The cells that enter
 //! together are looked up together, in key order, just before they go in.
+//! A cell handed over and not in yet counts as in the tree for this:
+//! by the time the cells behind it go in, it is. Asking the cells handed
+//! over about every key written, nearly always to learn the key was not
+//! among them, was 8% of what the thread that writes did in a Linux
+//! container (`docs/decisions.md`, "The thread that writes does less for
+//! each write").
 //!
 //! Putting them in changes nothing but the tree it makes, so it need not
 //! be done by whoever holds the store: a head hands the cells over as an
@@ -48,9 +54,9 @@ pub(super) struct Head {
 #[derive(Debug, Clone)]
 struct Cells {
     cells: Hamt,
-    /// For each key whose cell here is the first since the tree's, the
-    /// commit that wrote that first cell. It does not know yet what its
-    /// cell replaced.
+    /// For each key, the commit that wrote its first cell among these.
+    /// It does not know yet what its cell replaced: the cell under
+    /// these, in the tree by the time they go in.
     firsts: Vec<(Bytes, Arc<CommitInfo>)>,
 }
 
@@ -151,17 +157,28 @@ impl Head {
             .or_else(|| self.state.get(key))
     }
 
-    /// What a cell written to `key` now replaces, if that is known
-    /// without the tree: the cell beside it.
+    /// What a cell written to `key` now replaces, if a cell of the key
+    /// waits. If none does, that is learnt when the cell goes in.
     pub(super) fn before(&self, key: &[u8]) -> Option<Before> {
-        self.beside(key)
-            .map(|cell| Before::WrittenBy(writer_of(cell)))
+        let waiting = self.waiting.cells.get(key)?;
+        Some(Before::WrittenBy(writer_of(waiting)))
     }
 
-    /// The cell of `key` in the tree, whatever is beside it: what the
-    /// first cell of that key beside the tree replaced.
-    pub(super) fn in_tree(&self, key: &[u8]) -> Option<&[u8]> {
-        self.state.get(key)
+    /// What the first cell of `key` among the cells it waits or enters
+    /// with replaced, before those have gone in and noted it: the cell
+    /// handed over if that one `is_earlier`, and the tree's if not.
+    ///
+    /// The cell handed over is the newest of its key there. An earlier
+    /// one than the cell asked about was written before that cell's
+    /// own batch, and is what it replaced. One that is not is the cell
+    /// asked about, or was written after it in the same batch: the cell
+    /// asked about is on its way in itself, and replaced the tree's.
+    pub(super) fn under(&self, key: &[u8], is_earlier: impl Fn(&[u8]) -> bool) -> Option<&[u8]> {
+        let handed_over = self.entering().and_then(|cells| cells.get(key));
+        match handed_over {
+            Some(cell) if is_earlier(cell) => Some(cell),
+            _ => self.state.get(key),
+        }
     }
 
     /// Holds the cells `info` wrote beside the tree.

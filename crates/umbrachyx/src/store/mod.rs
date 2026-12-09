@@ -48,6 +48,7 @@ mod committer;
 mod export;
 pub mod follow;
 mod head;
+mod id;
 mod inspect;
 mod latest;
 mod merge;
@@ -63,6 +64,7 @@ mod waiting;
 
 use head::Head;
 pub use head::{Entered, Entering};
+use id::{ByCommit, commit_id};
 use seal::{Ring, Sealer};
 use tables::{Refusal, Tables};
 
@@ -493,7 +495,7 @@ pub struct Store<S: Storage, C: Clock> {
     log: Log<S>,
     clock: C,
     branches: BTreeMap<String, Head>,
-    commits: HashMap<CommitId, Arc<CommitInfo>>,
+    commits: ByCommit<Arc<CommitInfo>>,
     /// The time of the latest commit, so times never go backwards.
     last_time: u64,
     /// Present when values are encrypted.
@@ -623,7 +625,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
             log,
             clock,
             branches: BTreeMap::from([(MAIN_BRANCH.to_owned(), Head::empty())]),
-            commits: HashMap::new(),
+            commits: ByCommit::default(),
             last_time: 0,
             sealer,
             erasures: Vec::new(),
@@ -1688,10 +1690,15 @@ impl<S: Storage, C: Clock> Store<S, C> {
                 Some(earlier?.cell.clone())
             }
             // Its cell is still beside the tree, the first of its key
-            // there: the tree holds what it replaced.
+            // among the cells it waits with: what it replaced is under
+            // those. Commits on one branch are told apart by depth.
             None => {
                 let head = self.branches.get(&info.branch)?;
-                head.in_tree(&written.key).map(Bytes::from)
+                let is_earlier = |cell: &[u8]| {
+                    let writer = self.commits.get(&writer_of(cell));
+                    writer.is_some_and(|writer| writer.depth < info.depth)
+                };
+                head.under(&written.key, is_earlier).map(Bytes::from)
             }
         }
     }
@@ -1864,31 +1871,6 @@ fn decode_cell(bytes: &[u8]) -> Cell {
         changed_by,
         erased: false,
     }
-}
-
-/// Every field that makes the commit what it is, each length-prefixed, so
-/// no two different commits hash alike.
-fn commit_id(parent: Option<CommitId>, commit: &Commit) -> CommitId {
-    let mut hasher = blake3::Hasher::new();
-    let mut field = |bytes: &[u8]| {
-        hasher.update(&(bytes.len() as u64).to_le_bytes());
-        hasher.update(bytes);
-    };
-    field(b"umbrachyx commit");
-    field(parent.as_ref().map_or(&[][..], |id| &id[..]));
-    field(commit.branch.as_bytes());
-    field(commit.who.as_bytes());
-    field(commit.why.as_bytes());
-    field(&[u8::from(commit.approved_by.is_some())]);
-    field(commit.approved_by.as_deref().unwrap_or("").as_bytes());
-    field(&commit.time.to_le_bytes());
-    field(commit.merged.as_ref().map_or(&[][..], |id| &id[..]));
-    for edit in &commit.changes {
-        field(&edit.key);
-        field(&[u8::from(edit.value.is_some())]);
-        field(edit.value.as_deref().unwrap_or_default());
-    }
-    *hasher.finalize().as_bytes()
 }
 
 /// The first bytes of a commit id, in hex: enough to name it in practice.

@@ -1,0 +1,7 @@
+rest_ms=0,1,after-resting,sets=480076.81,writer_ticks=294,tree_ticks=352,server_ticks=718,scan_ms=0.472,1.279,3.223
+rest_ms=20,1,after-resting,sets=465332.72,writer_ticks=313,tree_ticks=270,server_ticks=651,scan_ms=1.410,3.887,5.455
+rest_ms=50,1,after-resting,sets=455892.41,writer_ticks=328,tree_ticks=217,server_ticks=613,scan_ms=2.315,6.895,8.783
+rest_ms=100,1,after-resting,sets=448933.78,writer_ticks=342,tree_ticks=177,server_ticks=588,scan_ms=3.131,8.431,10.519
+rest_ms=250,1,after-resting,sets=412626.34,writer_ticks=388,tree_ticks=153,server_ticks=611,scan_ms=5.073,12.983,18.735
+rest_ms=500,1,after-resting,sets=396825.41,writer_ticks=414,tree_ticks=124,server_ticks=607,scan_ms=8.000,20.911,30.255
+rest_ms=1000,1,after-resting,sets=365230.09,writer_ticks=453,tree_ticks=113,server_ticks=640,scan_ms=8.403,24.895,171.135
