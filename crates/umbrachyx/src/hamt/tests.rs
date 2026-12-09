@@ -211,3 +211,41 @@ fn maps_built_in_different_orders_diff_to_nothing() {
 
     assert!(forward.diff(&backward).changes.is_empty());
 }
+
+#[test]
+fn putting_in_place_matches_a_sorted_map_through_random_changes() {
+    let mut rng = Rng(7);
+    let mut map = Hamt::empty();
+    let mut model = BTreeMap::new();
+    for _ in 0..5_000 {
+        let key = bytes(&format!("key/{}", rng.below(2_000)));
+        let value = bytes(&format!("v{}", rng.next()));
+        map.put(key.clone(), value.clone());
+        model.insert(key, value);
+    }
+
+    assert_eq!(map.len(), model.len());
+    assert_eq!(map.sorted_entries(), model_entries(&model));
+    let built = model.iter().fold(Hamt::empty(), |built, (key, value)| {
+        built.insert(key.clone(), value.clone())
+    });
+    assert!(built.diff(&map).changes.is_empty());
+}
+
+#[test]
+fn putting_in_place_leaves_a_copy_taken_before_untouched() {
+    let mut map = Hamt::empty();
+    for i in 0..300 {
+        map.put(bytes(&format!("k{i}")), bytes("old"));
+    }
+    let copy = map.clone();
+
+    for i in 0..600 {
+        map.put(bytes(&format!("k{i}")), bytes("new"));
+    }
+
+    assert_eq!(copy.len(), 300);
+    assert!(copy.iter().all(|(_, value)| **value == *b"old"));
+    assert_eq!(map.len(), 600);
+    assert!(map.iter().all(|(_, value)| **value == *b"new"));
+}

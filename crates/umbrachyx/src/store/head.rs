@@ -85,12 +85,19 @@ impl Entering {
     /// tree holds for it, then puts the cells in. Reads and makes; the
     /// store is not needed.
     pub fn enter(self) -> Entered {
+        let entries = self.cells.cells.sorted_entries();
+        // What the tree held for each key is found on the way down that
+        // puts the cells in, rather than by a walk of its own.
+        let (tree, held) = self.tree.insert_sorted_telling(&entries);
         let mut firsts: Vec<&(Bytes, Arc<CommitInfo>)> = self.cells.firsts.iter().collect();
-        // In key order, as the cells go in: one pass over the tree finds
-        // what is replaced and leaves its nodes at hand for the other.
         firsts.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        // Every first key is among the cells; both are in key order.
+        let mut at = 0;
         for (key, info) in firsts {
-            let before = match self.tree.get(key) {
+            while entries[at].0 != *key {
+                at += 1;
+            }
+            let before = match held[at] {
                 Some(cell) => Before::WrittenBy(writer_of(cell)),
                 None => Before::Nothing,
             };
@@ -102,7 +109,7 @@ impl Entering {
         }
         Entered {
             branch: self.branch,
-            tree: self.tree.insert_sorted(self.cells.cells.sorted_entries()),
+            tree,
             cells: self.cells,
         }
     }
@@ -167,7 +174,7 @@ impl Head {
             }
         }
         for (key, cell) in cells {
-            self.waiting.cells = self.waiting.cells.insert(key, cell);
+            self.waiting.cells.put(key, cell);
         }
     }
 

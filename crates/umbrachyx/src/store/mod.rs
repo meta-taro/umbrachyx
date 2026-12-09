@@ -1535,15 +1535,14 @@ impl<S: Storage, C: Clock> Store<S, C> {
                 Some(replaced.map_or(Before::Nothing, Before::Cell))
             })
         };
-        let latest = latest_cells
-            .into_iter()
-            .fold(head.latest.clone(), |latest, (key, cell)| {
-                if decode_cell(&cell).value.is_some() {
-                    latest.insert(key, cell)
-                } else {
-                    latest.remove(&key)
-                }
-            });
+        let mut latest = head.latest.clone();
+        for (key, cell) in latest_cells {
+            if decode_cell(&cell).value.is_some() {
+                latest.put(key, cell);
+            } else {
+                latest = latest.remove(&key);
+            }
+        }
         // What follows is the record of the commit, which a store that
         // holds current values only does not keep, or make.
         if current_only {
