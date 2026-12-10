@@ -70,12 +70,29 @@ row() {
   tail -c +"$((from + 1))" "$dir/serve.log" | grep '^phase' | sed "s/^/$name,/" | tee -a "$out/phases.csv" || true
 }
 
+# With DELAY set (as `50us`), every packet on the loopback waits that
+# long, as a client on another machine's would.
+delay="${DELAY:-}"
+if [ -n "$delay" ]; then
+  sudo tc qdisc add dev lo root netem delay "$delay"
+  trap 'sudo tc qdisc del dev lo root 2>/dev/null; [ -n "$server" ] && kill "$server" 2>/dev/null; [ -n "$dir" ] && rm -rf "$dir"' EXIT
+fi
+tag="${delay:-0}"
+
 for round in 1 2 3; do
-  for engine in history plain; do
-    start "$engine"
-    row "$engine-c8-r$round" -n 200000 -c 8 SET kv/bench/key:__rand_int__ "$value"
-    row "$engine-c64-r$round" -n 400000 -c 64 SET kv/bench/key:__rand_int__ "$value"
-    row "$engine-p64-r$round" -n 2000000 -c 50 -P 64 SET kv/bench/key:__rand_int__ "$value"
+  for engine in history plain valkey; do
+    if [ "$engine" = valkey ]; then
+      dir="$(mktemp -d)"
+      valkey-server --port "$port" --dir "$dir" --appendonly yes --appendfsync always --save '' >/dev/null &
+      server=$!
+      until valkey-cli -p "$port" ping >/dev/null 2>&1; do sleep 0.1; done
+      valkey-benchmark -p "$port" -n "$keys" -r "$keys" -c 50 -P 64 -q SET kv/bench/key:__rand_int__ "$value" >/dev/null 2>&1
+      : > "$dir/serve.log"
+    else
+      start "$engine"
+    fi
+    row "$engine-d$tag-c8-r$round" -n 100000 -c 8 SET kv/bench/key:__rand_int__ "$value"
+    row "$engine-d$tag-c64-r$round" -n 300000 -c 64 SET kv/bench/key:__rand_int__ "$value"
     stop
   done
 done
