@@ -43,6 +43,37 @@ use crate::log::{
 use crate::tree::{Bytes, Tree};
 
 mod approvals;
+pub(crate) mod phase {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    pub static T: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+    pub fn add(i: usize, since: std::time::Instant) {
+        T[i].fetch_add(since.elapsed().as_nanos() as u64, Relaxed);
+    }
+    pub fn count(i: usize, n: u64) {
+        T[i].fetch_add(n, Relaxed);
+    }
+    static PREV: std::sync::Mutex<[u64; 8]> = std::sync::Mutex::new([0; 8]);
+    pub fn report() {
+        let g = T[6].load(Relaxed);
+        if g.is_multiple_of(5000) && g > 0 {
+            let v: Vec<u64> = T.iter().map(|t| t.load(Relaxed)).collect();
+            let mut p = PREV.lock().unwrap();
+            let d: Vec<u64> = (0..8).map(|i| v[i] - p[i]).collect();
+            p.copy_from_slice(&v);
+            let g = d[6].max(1);
+            eprintln!(
+                "phase,jobs_per_group={:.1},prep_ns={},append_ns={},apply_ns={},tend_ns={},view_ns={},write_ns={}",
+                d[7] as f64 / g as f64,
+                d[0] / g,
+                d[1] / g,
+                d[2] / g,
+                d[3] / g,
+                d[4] / g,
+                d[5] / g
+            );
+        }
+    }
+}
 pub mod backup;
 mod committer;
 mod export;
@@ -725,6 +756,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
         requests: Vec<Request>,
         may_answer_early: bool,
     ) -> Result<Vec<Result<CommitId, StoreError>>, StoreError> {
+        let phase_t0 = std::time::Instant::now();
         self.check_writes_for_itself()?;
         let time = self.next_time();
         // Puts that are answered before they are on disk need their keys
@@ -790,6 +822,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
             // What does not fit under the bound is written like any other.
             puts = self.hold(puts)?.unwrap_or_default();
         }
+        phase::add(0, phase_t0);
         let mut ids = self.write_both(commits, puts)?.into_iter();
         Ok(outcomes
             .into_iter()
@@ -1006,7 +1039,18 @@ impl<S: Storage, C: Clock> Store<S, C> {
             (0, false) => Record::Puts(puts),
             (_, false) => Record::Batch { commits, puts },
         };
-        if let Err(error) = self.log.append(&record) {
+        let phase_t1 = std::time::Instant::now();
+        let appended = self.log.append(&record);
+        phase::add(1, phase_t1);
+        let phase_t2 = std::time::Instant::now();
+        struct Done(std::time::Instant);
+        impl Drop for Done {
+            fn drop(&mut self) {
+                phase::add(2, self.0);
+            }
+        }
+        let _done = Done(phase_t2);
+        if let Err(error) = appended {
             // The puts it carried were answered, and are now nowhere
             // but in memory.
             self.unsynced.is_lost |= applied_before > 0;

@@ -190,10 +190,15 @@ impl<S: Storage, C: Clock> Core<S, C> {
             return;
         };
         let before = held.log_records();
+        let phase_t = Instant::now();
+        crate::store::phase::count(7, group.len() as u64);
         let answers = write_group(held, group, &self.published, |store| {
             self.tend_the_tree(store);
         });
         self.note_unsynced(held);
+        crate::store::phase::add(5, phase_t);
+        crate::store::phase::count(6, 1);
+        crate::store::phase::report();
         let after = held.log_records();
         // Not held while waiting: answering a replica reads the store.
         drop(store);
@@ -991,11 +996,15 @@ fn write_group<S: Storage, C: Clock>(
         .unzip();
     match store.write_requests(requests, true) {
         Ok(answers) => {
+            let t = Instant::now();
             tend(store);
+            crate::store::phase::add(3, t);
+            let t = Instant::now();
             // Published before any answer is left: a writer that finds its
             // answer must be able to read its write.
             let view = Arc::new(store.view());
             *published.write().unwrap_or_else(PoisonError::into_inner) = view;
+            crate::store::phase::add(4, t);
             slots.into_iter().zip(answers).collect()
         }
         Err(error) => slots
