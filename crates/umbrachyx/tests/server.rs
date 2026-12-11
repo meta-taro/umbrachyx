@@ -308,7 +308,7 @@ fn unknown_commands_and_wrong_arguments_are_errors_and_the_connection_goes_on() 
 
     let expected = b"-ERR unknown command 'FLUSHALL'\r\n\
 -ERR wrong number of arguments for 'get' command\r\n\
--ERR SET options are not supported\r\n\
+-ERR SET options other than IFEQ, and GET with it, are not supported\r\n\
 +PONG\r\n";
     assert_eq!(read_reply(&mut client, expected), expected);
 }

@@ -27,6 +27,11 @@ is served at `/umbrachyx/llms.txt` rather than at the domain root.
   merges nothing and names the keys. Start a new branch from `main` and
   write again from the current values; do not carry numbers over from the
   old branch.
+- Over the Redis protocol, `SET key value IFEQ comparison-value` writes
+  only if the key still holds the value you read, as in Valkey 8.1. The
+  reply is `OK`, or nil if somebody changed the key meanwhile; add `GET`
+  and the reply is what the key held, which is the value to start again
+  from when it is not the one you compared with.
 - Over the Redis protocol, refusals say why in their first word: `NOAUTH`
   (no token), `NOPERM` (outside the token), `WRONGPASS` (bad token),
   `NOTWAITING` (nothing to decide there), `CONFLICT` (followed by the keys).
