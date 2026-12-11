@@ -24,11 +24,18 @@ is served at `/umbrachyx/llms.txt` rather than at the domain root.
   nothing is written and the result tells you what the key holds now;
   read again and retry from that. A key that holds nothing matches no
   value. Your token must be allowed to read the key.
+- After 0.3.0 (on the `develop` branch, not in a release yet) there are two
+  more, neither taking arguments. `permissions` says what your token allows
+  before you try: your branch, read and write, key prefix, columns, expiry,
+  and the declared tables you reach with whether to write each with `commit`
+  or `put`. `status` says what became of the change on your branch:
+  `waiting`, `approved` or `rejected`, and for each decision who made it and
+  why. Call `status` when you return to work you committed earlier.
 - Being wrong is cheap. A commit on your branch changes nothing in
   production. A person reads the diff from where your branch began and
   approves or rejects it; a rejection is kept with its reason
-  (`UMBRA.DECISIONS` over the Redis protocol lists them; the MCP tools do
-  not show them yet).
+  (`UMBRA.DECISIONS` over the Redis protocol lists them; in 0.3.0 the MCP
+  tools do not show them, and after it `status` does, for your own branch).
 - If production changed the same key while your change waited, the approval
   merges nothing and names the keys. Start a new branch from `main` and
   write again from the current values; do not carry numbers over from the
@@ -45,8 +52,8 @@ is served at `/umbrachyx/llms.txt` rather than at the domain root.
   which is different from a value that was removed.
 
 What an agent does not get yet, and where this is going: a write that
-states its premise ("8 if it is still 3") or its intent ("add 5"); asking
-what your token allows before trying; a write that is safe to send twice;
+states its premise ("8 if it is still 3") or its intent ("add 5"); a
+write that is safe to send twice;
 your reads being recorded; large diffs in pages. The aim is a database an
 agent would choose to work against, measured by how cheap one round of
 read, try and check is: https://github.com/meta-taro/umbrachyx/blob/develop/docs/concept.md

@@ -1276,6 +1276,36 @@ checker to hold the shared secret that mints tokens.
   - **A key that holds nothing matches no value**, as with `IFEQ`, so
     "only if the key does not exist" cannot be said yet. It needs the
     store's precondition to take "holds nothing", which it does not.
+- **An agent reads what became of its change with `status`.** It moves
+  on while a change waits, so it has to be able to come back and ask. The
+  answer is for the token's branch only and the tool takes no argument,
+  not even a branch, so it cannot be pointed at another agent's change.
+  It gives the change waiting (its head, its reason, how many keys, and
+  whether merging would conflict) and up to twenty decisions made on the
+  branch, newest first: approved or rejected, by whom, why, when, and the
+  merge commit of an approval. It names no key and shows no value. The
+  reason and who decided were already in the log, written by
+  `UMBRA.APPROVE`, `UMBRA.REJECT` and an approved merge; nothing new is
+  recorded. A token narrowed to fewer keys still reads the status of its
+  branch, since the branch is what the issuer signed; an expired token is
+  refused.
+- **An agent asks what its token allows with `permissions`**, instead of
+  finding out by being refused. The answer is read from the token through
+  biscuit's own types: the facts the issuer signed (holder, branch,
+  purpose, operations, key prefix, columns) and the checks of every
+  block, which give the expiry and what each holder narrowed away. Only
+  the shapes of check that `token issue` and `token narrow` write are put
+  into words. Any other check, which a holder can append with biscuit's
+  tools, is counted in `other_checks` rather than guessed at, so the
+  answer never claims to be all that limits the token. This describes a
+  token; it does not decide anything. Every request is still decided by
+  biscuit's authorizer, and where the two could differ the description
+  errs towards saying less. All of it is in the token, which its holder
+  can read anyway, so an expired token is answered too: that it expired
+  is what the agent needs to learn. The one thing taken from the store is
+  the list of declared tables with how each is written (`commit` or
+  `put`), and a table is named only when the authorizer allows the token
+  a read or a write of some key of it.
 - **A message is at most 1 MiB**, as a command to the Redis server is. A
   longer line is answered with an error and skipped without being held
   whole, and the session goes on.
