@@ -990,7 +990,8 @@ checker to hold the shared secret that mints tokens.
 
 ## The server
 
-- **It speaks the Redis protocol (RESP2) for `GET`, `SET` and `PING`.**
+- **It speaks the Redis protocol (RESP2) for `GET`, `SET` (alone or with
+  `IFEQ`) and `PING`.**
   Existing clients work with it, and `valkey-benchmark` can measure it
   and Valkey with the same tool over the same loopback socket, which is
   what makes read latencies comparable.
@@ -1011,6 +1012,29 @@ checker to hold the shared secret that mints tokens.
   against the token in the same way: it makes no commit and is read on
   every branch ([Tables that keep no
   history](#tables-that-keep-no-history-plain-and-plain-async)).
+- **`SET key value IFEQ comparison-value` writes only if the key still
+  holds the comparison value**, with the replies Valkey 8.1 gives: `OK`,
+  or nil if the key was not set, and with `GET` what the key held
+  before, set or not. A key that holds nothing is not set. An agent
+  reads a value, works, and writes back; this is how it says "only if
+  nobody changed it meanwhile" and learns from the refusal what to start
+  again from. Valkey's form was taken because clients already send it.
+  - **The comparison is made where writes are applied, not where
+    commands are read.** A serving thread that compared against the
+    view it reads would let another connection's queued write land
+    between its look and its own write. The expected value travels with
+    the write to the one thread that writes groups, which reads the key
+    as the writes before it leave it, those earlier in the same group
+    included, and refuses the write on its own. A refused write adds
+    nothing to the log.
+  - **On a plain-async table it waits for the disk.** Other `SET`s there
+    are answered before they are written, and a power cut may take the
+    last of them back. A write that won a comparison is what the other
+    writers' refusals rest on: taken back, the key would hold the old
+    value again and a second writer would win too. So it is written,
+    with the puts answered before it, before it is answered.
+  - The other `SET` options are refused, `NX` and `XX` among
+    them, and `GET` without `IFEQ`.
 - **`AUTH <token>` (or `AUTH <user> <token>`, as Redis takes a password)
   names who writes.** Started with the database's public key, the server
   checks a capability token as the MCP session does: its holder becomes
