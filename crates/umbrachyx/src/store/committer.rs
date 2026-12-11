@@ -43,8 +43,8 @@ use super::follow::{Feed, Follower};
 use super::replicas::Replicas;
 use super::unsynced::Aside;
 use super::{
-    Clock, CommitId, CommitRequest, Entered, Entering, Inspect, Provenance, Request, Review, Store,
-    StoreError, View,
+    Clock, CommitId, CommitRequest, Entered, Entering, Expected, Inspect, Provenance, Request,
+    Review, Store, StoreError, View,
 };
 use crate::log::record::{commit_len, edits_len};
 use crate::log::{Edit, LogError, Storage};
@@ -715,20 +715,36 @@ impl Writer {
     /// another can share a sync. They are written in the order sent, once
     /// one of them, or any other, is waited for.
     pub fn send(&self, branch: &str, edits: Vec<Edit>, provenance: Provenance) -> Pending {
-        let len = commit_len(
-            branch,
-            &provenance.who,
-            &provenance.why,
-            provenance.approved_by.as_deref(),
-            false,
-            &edits,
-        );
-        let request = Request::Commit(CommitRequest {
-            branch: branch.to_owned(),
-            edits,
-            provenance,
-        });
+        let (request, len) = commit_request(branch, edits, provenance);
         self.queue(request, len)
+    }
+
+    /// As [`Writer::send`], for a commit made only if a key holds on
+    /// `branch` what the writer expects. The key is read when the commit
+    /// is applied, after every write queued before it and before any
+    /// queued after: of the writers that expect one value and write
+    /// another, one is answered with a commit, and the rest with
+    /// [`StoreError::NotEqual`] and what the key holds instead.
+    pub fn send_if(
+        &self,
+        branch: &str,
+        edits: Vec<Edit>,
+        provenance: Provenance,
+        expected: Expected,
+    ) -> Pending {
+        let (request, len) = commit_request(branch, edits, provenance);
+        self.queue(Request::If(expected, Box::new(request)), len)
+    }
+
+    /// As [`Writer::put`], for puts made only if a key of a table that
+    /// keeps no history holds what the writer expects, read as
+    /// [`Writer::send_if`] reads it. They are answered once durable,
+    /// also to a plain-async table: the writer that is told it won must
+    /// not find after a power cut that it did not.
+    pub fn put_if(&self, edits: Vec<Edit>, expected: Expected) -> PendingPut {
+        let len = edits_len(&edits);
+        let request = Request::If(expected, Box::new(Request::Put(edits)));
+        PendingPut(self.queue(request, len))
     }
 
     /// Queues writes to tables that keep no history, as [`Store::put`]
@@ -871,6 +887,24 @@ impl Writer {
             .review(Box::new(|store| answer = Some(decision(store))))?;
         answer.ok_or(StoreError::Stopped)
     }
+}
+
+/// A commit as a request, and the bytes it adds to a group's payload.
+fn commit_request(branch: &str, edits: Vec<Edit>, provenance: Provenance) -> (Request, usize) {
+    let len = commit_len(
+        branch,
+        &provenance.who,
+        &provenance.why,
+        provenance.approved_by.as_deref(),
+        false,
+        &edits,
+    );
+    let request = Request::Commit(CommitRequest {
+        branch: branch.to_owned(),
+        edits,
+        provenance,
+    });
+    (request, len)
 }
 
 /// What [`Writer::hold_early`] did with the puts it kept.

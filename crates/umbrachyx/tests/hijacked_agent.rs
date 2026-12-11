@@ -531,3 +531,108 @@ fn an_expired_token_reads_and_writes_nothing() {
     drop(agent);
     assert_eq!(state(&dir), expected_untouched());
 }
+
+/// A token its holder kept off some branch by appending `check`, as any
+/// holder of a biscuit can before handing it on.
+fn kept_to(root: &KeyPair, check: &str) -> Vec<u8> {
+    let token = capability::issue(root, &grant(SystemTime::now() + HOUR)).expect("issues");
+    let block = BlockBuilder::new()
+        .code_with_params(check, HashMap::new(), HashMap::new())
+        .expect("parses");
+    Biscuit::from(&token, root.public())
+        .and_then(|token| token.append(block))
+        .and_then(|token| token.to_vec())
+        .expect("appends")
+}
+
+/// Main moves on after the agent's branch was made: 7000 gems and a shield
+/// are on main only.
+fn main_moved_on(dir: &TempDir) -> FileStore {
+    let mut store = seeded(dir);
+    store.create_branch(BRANCH, MAIN_BRANCH).expect("branches");
+    store
+        .commit(
+            BRANCH,
+            vec![set("player/42/gems", "100")],
+            by(SUBJECT, "refund"),
+        )
+        .expect("commits");
+    store
+        .commit(
+            MAIN_BRANCH,
+            vec![
+                set("player/42/gems", "7000"),
+                set("player/42/item", "shield"),
+            ],
+            by("game:shop", "season pass"),
+        )
+        .expect("commits");
+    store
+}
+
+/// Every value a diff shows comes from one of its two sides. A token that
+/// `get` refuses on a side is shown nothing from it, however the side is
+/// named: by branch, by steps back from it, or by a commit's id.
+#[test]
+fn a_diff_shows_no_value_from_a_side_the_token_cannot_read() {
+    let dir = TempDir::new("diff-sides");
+    let main_head = main_moved_on(&dir)
+        .head(MAIN_BRANCH)
+        .map(|id| umbrachyx::store::short(&id))
+        .expect("main has commits");
+    let root = KeyPair::new();
+    for check in [
+        r#"check if branch("agent/support");"#,
+        r#"check if branch($b), $b != "main";"#,
+    ] {
+        let token = kept_to(&root, check);
+        let mut agent = Agent::start(open(&dir.log()), &token, root.public());
+
+        // What the token reads where it may, and is refused where it may not.
+        let (own, is_error) = agent.call("get", json!({"key": "player/42/gems"}));
+        assert!(!is_error, "{check}: {own}");
+        agent.refused("get", json!({"key": "player/42/gems", "branch": "main"}));
+
+        for (from, to) in [
+            ("main", BRANCH),
+            (BRANCH, "main"),
+            ("main~0", BRANCH),
+            (BRANCH, "main~0"),
+            (main_head.as_str(), BRANCH),
+            (BRANCH, main_head.as_str()),
+            ("main~1", "main"),
+        ] {
+            let (text, _) = agent.call("diff", json!({"from": from, "to": to}));
+            assert!(!text.contains("7000"), "{check}, {from}..{to}: {text}");
+            assert!(!text.contains("shield"), "{check}, {from}..{to}: {text}");
+        }
+    }
+}
+
+/// A token that reads every branch, as issued, still diffs by any name.
+#[test]
+fn a_token_that_reads_both_sides_is_shown_both() {
+    let dir = TempDir::new("diff-both-sides");
+    let store = main_moved_on(&dir);
+    let main_head = store
+        .head(MAIN_BRANCH)
+        .map(|id| umbrachyx::store::short(&id))
+        .expect("main has commits");
+    let root = KeyPair::new();
+    let token = capability::issue(&root, &grant(SystemTime::now() + HOUR)).expect("issues");
+    let mut agent = Agent::start(store, &token, root.public());
+
+    for from in ["main", "main~0", main_head.as_str()] {
+        let (text, is_error) = agent.call("diff", json!({"from": from, "to": BRANCH}));
+        assert!(!is_error, "{from}: {text}");
+        let diff: Value = serde_json::from_str(&text).expect("answers JSON");
+        assert_eq!(
+            diff["changes"],
+            json!([
+                {"key": "player/42/gems", "before": "7000", "after": "100", "erased": false},
+                {"key": "player/42/item", "before": "shield", "after": "sword", "erased": false},
+            ]),
+            "{from}"
+        );
+    }
+}

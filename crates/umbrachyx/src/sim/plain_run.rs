@@ -596,7 +596,7 @@ impl Run {
             })
             .collect();
         let waits = requests.iter().any(|request| match request {
-            Request::Commit(_) => true,
+            Request::Commit(_) | Request::If(..) => true,
             Request::Put(edits) | Request::SealedPut(edits) => {
                 !edits[0].key.starts_with(EARLY_TABLE.as_bytes())
             }

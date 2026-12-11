@@ -17,6 +17,57 @@
   (`bench/results/2026-12-11-a-new-key-costs-the-tree-less/`).
   Not measured on the release machines yet. The tree's shape and
   hashes are unchanged.
+- **An agent's write can say what it expects a key to hold: `only_if` on
+  the MCP tools `commit` and `put`.** `"only_if": {"key": K, "value": V}`
+  makes the write only if `K` still holds `V`: on the agent's branch for
+  a commit (on `main` before its first commit, which is what the branch
+  starts from), and in a table that keeps no history for a put. A key
+  that holds nothing matches no value, so this cannot ask for "only if
+  the key does not exist" yet. A refusal writes nothing, not the branch
+  either, and says so, with the key and what it holds now, which is the
+  value to try again from. The token must be allowed to read the key,
+  as for `get`: otherwise the call is refused before anything is
+  compared, the same whether the value was guessed right or wrong, so a
+  write cannot be used to learn a value. A commit still goes only to
+  the token's branch. In the library, `Store::commit_if` and
+  `Store::put_if` do the same without a committer. Its speed has not
+  been measured.
+- **The MCP `diff` tool asks the token about both sides.** Each row
+  holds a value from `from` and a value from `to`; the token was asked
+  whether it may read the key on `to` only. It is now asked about both,
+  and a side named by a commit's id is asked about on every branch, so a
+  token whose holder kept it off a branch is shown nothing from that
+  branch. A key readable on one side only is left out, and so is a
+  table in `omitted_tables`. Tokens as `umbrachyx` issues and narrows
+  them read every branch alike and see the same diffs as before.
+- **An agent can ask what became of its change, and what its token
+  allows.** Two MCP tools, neither taking arguments. `status` answers for
+  the agent's own branch: whether its change is waiting, approved or
+  rejected, and for each decision who made it, why, and the merge commit
+  of an approval, so an agent that moved on while a change waited reads
+  the rejection's reason when it comes back. `permissions` answers from
+  the token: who holds it, the branch its writes go to, whether it reads
+  and writes, the key prefix and columns left after any narrowing, when it
+  expires, and the declared tables it reaches with whether each is written
+  with `commit` or `put`. Neither can be pointed at another agent's
+  branch, `status` names no key, and `permissions` names no table the
+  token does not reach. The token format and the log are unchanged: the
+  reason for a decision was already recorded.
+- **A write can say what it expects the key to hold: `SET key value IFEQ
+  comparison-value`, as Valkey 8.1 takes it.** The key is set only if it
+  holds the comparison value when the write is applied; a key that holds
+  nothing is not set. The reply is `OK`, or nil if the key was not set.
+  With `GET` the reply is what the key held before instead, set or not:
+  the key was set if that is the comparison value, and otherwise it is
+  the value to try again from. The comparison is made by the thread
+  that applies writes, in order with every other write, so of the
+  clients that read one value and each write another, exactly one is
+  answered `OK`. It works on every kind of table; on a plain-async
+  table such a `SET` is answered only once it is on disk, unlike the
+  others there. Other `SET` options (`NX`, `XX`, `EX`, `GET`
+  alone) are still refused. In the library, `Writer::send_if` and
+  `Writer::put_if` do the same for a commit and for puts. Its speed has
+  not been measured.
 - **Writes with history sent many at a time cost the writing thread
   less.** The thread that applies commits no longer works out a key's
   fingerprint for every value it seals, hashes a commit's name in one

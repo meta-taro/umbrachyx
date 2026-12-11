@@ -25,8 +25,11 @@ use biscuit_auth::{
     UnverifiedBiscuit,
 };
 
+mod scope;
+
 /// The branch that holds live data, which tokens never write to.
 pub use crate::store::MAIN_BRANCH;
+pub use scope::Scope;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Operation {

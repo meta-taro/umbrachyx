@@ -1,6 +1,6 @@
 //! The tools an agent can call. Each checks the token for every key it
-//! touches before reading or writing it. Only `commit` writes, and only to
-//! the token's branch.
+//! touches before reading or writing it. `commit` writes only to the
+//! token's branch, and `put` only to tables that keep no history.
 //!
 //! Keys must be text, since tokens name keys by text prefixes. Values are
 //! returned as text when they are UTF-8 and as `{"hex": ...}` otherwise. A
@@ -9,15 +9,15 @@
 
 use serde_json::{Value, json};
 
-use super::Session;
+use super::{Session, only_if};
 use crate::capability::{Denied, Operation};
 use crate::log::{Edit, Storage};
 use crate::report::{self, shown};
 use crate::store::{Clock, MAIN_BRANCH, Provenance, short};
 
 /// The arguments `commit` takes. There is no branch among them.
-const COMMIT_ARGUMENTS: [&str; 3] = ["set", "remove", "why"];
-const PUT_ARGUMENTS: [&str; 2] = ["set", "remove"];
+const COMMIT_ARGUMENTS: [&str; 4] = ["set", "remove", "why", only_if::ARGUMENT];
+const PUT_ARGUMENTS: [&str; 3] = ["set", "remove", only_if::ARGUMENT];
 
 type Outcome = Result<Value, String>;
 
@@ -82,6 +82,12 @@ pub(super) fn list() -> Value {
                     },
                     "remove": {"type": "array", "items": {"type": "string"}},
                     "why": {"type": "string", "description": "The reason, kept with the commit"},
+                    "only_if": only_if::schema(
+                        "Commit only if this key still holds this value on the agent's branch \
+                         (on main before the first commit). Otherwise nothing is written and \
+                         the result says what the key holds. A key that holds nothing matches \
+                         no value.",
+                    ),
                 },
                 "required": ["why"],
                 "additionalProperties": false,
@@ -104,6 +110,11 @@ pub(super) fn list() -> Value {
                         "description": "Keys and their new values",
                     },
                     "remove": {"type": "array", "items": {"type": "string"}},
+                    "only_if": only_if::schema(
+                        "Write only if this key, of a table that keeps no history, still holds \
+                         this value. Otherwise nothing is written and the result says what the \
+                         key holds. A key that holds nothing matches no value.",
+                    ),
                 },
                 "additionalProperties": false,
             },
@@ -166,11 +177,23 @@ fn history<S: Storage, C: Clock>(session: &Session<S, C>, arguments: &Value) -> 
 /// nothing at all, such as an expired one, is refused. `omitted_tables`
 /// names the latest-value tables the diff could not cover, among those the
 /// token may read.
+///
+/// A row holds a value from each side, `before` from `from` and `after`
+/// from `to`, so the token is asked about the key on both, as `get` would
+/// be. A key it may read on one side only is left out whole: half a row
+/// would read as a key that was added or removed, and would still say
+/// that the other side differs.
 fn diff<S: Storage, C: Clock>(session: &Session<S, C>, arguments: &Value) -> Outcome {
     let (from_name, to_name) = (text(arguments, "from")?, text(arguments, "to")?);
     let store = &session.store;
     let from = store.resolve(from_name).map_err(|e| e.to_string())?;
     let to = store.resolve(to_name).map_err(|e| e.to_string())?;
+    let mut sides = branches_of(session, from_name);
+    for branch in branches_of(session, to_name) {
+        if !sides.contains(&branch) {
+            sides.push(branch);
+        }
+    }
     let mut changes = Vec::new();
     for change in store
         .diff(Some(&from), Some(&to))
@@ -179,15 +202,13 @@ fn diff<S: Storage, C: Clock>(session: &Session<S, C>, arguments: &Value) -> Out
         let Ok(key) = std::str::from_utf8(&change.key) else {
             continue;
         };
-        match session.check(Operation::Read, to_name, key) {
-            Ok(()) => changes.push(report::value_change(&change)),
-            Err(Denied::OutOfScope) => {}
-            Err(denied) => return Err(refused(denied)),
+        if may_read(session, &sides, key)? {
+            changes.push(report::value_change(&change));
         }
     }
     let mut omitted = Vec::new();
     for table in store.omitted_tables(Some(&from), Some(&to)) {
-        if readable(session, to_name, &table)? {
+        if readable(session, &sides, &table)? {
             omitted.push(shown(Some(&table)));
         }
     }
@@ -199,22 +220,58 @@ fn diff<S: Storage, C: Clock>(session: &Session<S, C>, arguments: &Value) -> Out
     }))
 }
 
-/// Whether the token may read some key of `table` on `branch`, asked as
-/// a read of each key [`probes`] makes, so every check of the token counts:
-/// expiry, the operation, its narrowings. A token narrowed below what its
-/// issuer granted may be told no for a table it reaches; it is never told
-/// yes for one it does not. A token that allows nothing is refused.
+/// The branches the token is asked about for a side of a diff named
+/// `revision`, as [`Store::resolve`] reads the name: a branch, or a branch
+/// and `~n`, is that branch. A commit's id names no branch, and a token
+/// kept off a branch must not read that branch's commits by their ids, so
+/// it is asked about every branch.
+///
+/// [`Store::resolve`]: crate::store::Store::resolve
+fn branches_of<S: Storage, C: Clock>(session: &Session<S, C>, revision: &str) -> Vec<String> {
+    let exists = |name: &str| session.store.branches().any(|branch| branch == name);
+    let branch = match revision.rsplit_once('~') {
+        Some((branch, back)) if back.parse::<usize>().is_ok() => branch,
+        _ => revision,
+    };
+    if exists(branch) {
+        vec![branch.to_owned()]
+    } else {
+        session.store.branches().map(str::to_owned).collect()
+    }
+}
+
+/// Whether the token may read `key` on every one of `branches`. A token
+/// that allows nothing is refused.
+fn may_read<S: Storage, C: Clock>(
+    session: &Session<S, C>,
+    branches: &[String],
+    key: &str,
+) -> Result<bool, String> {
+    for branch in branches {
+        match session.check(Operation::Read, branch, key) {
+            Ok(()) => {}
+            Err(Denied::OutOfScope) => return Ok(false),
+            Err(denied) => return Err(refused(denied)),
+        }
+    }
+    Ok(true)
+}
+
+/// Whether the token may read some key of `table` on every one of
+/// `branches`, asked as a read of each key [`probes`] makes, so every check
+/// of the token counts: expiry, the operation, its narrowings. A token
+/// narrowed below what its issuer granted may be told no for a table it
+/// reaches; it is never told yes for one it does not. A token that allows
+/// nothing is refused.
 fn readable<S: Storage, C: Clock>(
     session: &Session<S, C>,
-    branch: &str,
+    branches: &[String],
     table: &[u8],
 ) -> Result<bool, String> {
     let holder = &session.holder;
     for key in probes(&holder.key_prefix, &holder.columns, table) {
-        match session.check(Operation::Read, branch, &key) {
-            Ok(()) => return Ok(true),
-            Err(Denied::OutOfScope) => {}
-            Err(denied) => return Err(refused(denied)),
+        if may_read(session, branches, &key)? {
+            return Ok(true);
         }
     }
     Ok(false)
@@ -224,7 +281,7 @@ fn readable<S: Storage, C: Clock>(
 /// column, under the prefix where it lies inside the table, under the
 /// table where the table lies inside the prefix. None when the two do not
 /// meet, or the table is not text, as keys a token names are.
-fn probes(prefix: &str, columns: &[String], table: &[u8]) -> Vec<String> {
+pub(super) fn probes(prefix: &str, columns: &[String], table: &[u8]) -> Vec<String> {
     let Ok(table) = std::str::from_utf8(table) else {
         return Vec::new();
     };
@@ -261,11 +318,19 @@ fn commit<S: Storage, C: Clock>(session: &mut Session<S, C>, arguments: &Value) 
         return Err("why must say why".to_owned());
     }
     let edits = edits(arguments)?;
+    let expected = only_if::parse(arguments)?;
     for edit in &edits {
         let key = std::str::from_utf8(&edit.key).expect("keys are read from JSON text");
         session
             .check(Operation::Write, &branch, key)
             .map_err(refused)?;
+    }
+    let exists = session.store.branches().any(|name| name == branch);
+    if let Some(expected) = &expected {
+        // The branch holds nothing until it is made from main, so main
+        // is what a first commit is compared with.
+        let compared = if exists { branch.as_str() } else { MAIN_BRANCH };
+        only_if::check_readable(session, compared, expected)?;
     }
     // Before the branch is made: a commit the store would refuse must
     // leave nothing behind, not even an empty branch.
@@ -278,7 +343,13 @@ fn commit<S: Storage, C: Clock>(session: &mut Session<S, C>, arguments: &Value) 
             String::from_utf8_lossy(&edit.key)
         ));
     }
-    if !session.store.branches().any(|name| name == branch) {
+    if !exists {
+        // The same goes for a commit that expected another value than
+        // main holds. Nothing else writes this store between this look
+        // and the commit: the session has it to itself.
+        if let Some(expected) = &expected {
+            only_if::require_held(&session.store, MAIN_BRANCH, expected)?;
+        }
         session
             .store
             .create_branch(&branch, MAIN_BRANCH)
@@ -289,10 +360,12 @@ fn commit<S: Storage, C: Clock>(session: &mut Session<S, C>, arguments: &Value) 
         why: why.to_owned(),
         approved_by: None,
     };
-    let id = session
-        .store
-        .commit(&branch, edits, provenance)
-        .map_err(|e| e.to_string())?;
+    let store = &mut session.store;
+    let id = match expected {
+        None => store.commit(&branch, edits, provenance),
+        Some(expected) => store.commit_if(&branch, edits, provenance, expected),
+    }
+    .map_err(|error| only_if::explained(store, Some(&branch), &error))?;
     Ok(json!({"branch": branch, "commit": short(&id)}))
 }
 
@@ -310,14 +383,27 @@ fn put<S: Storage, C: Clock>(session: &mut Session<S, C>, arguments: &Value) -> 
         ));
     }
     let edits = edits(arguments)?;
+    let expected = only_if::parse(arguments)?;
     for edit in &edits {
         let key = std::str::from_utf8(&edit.key).expect("keys are read from JSON text");
         session
             .check(Operation::Write, &session.holder.branch, key)
             .map_err(refused)?;
     }
+    if let Some(expected) = &expected {
+        // Such a key holds one value on every branch; the token is
+        // asked about the branch a `get` of it would read.
+        let branch = read_branch(session, &Value::Null)?;
+        only_if::check_readable(session, &branch, expected)?;
+        only_if::require_no_history(&session.store, expected)?;
+    }
     let written = edits.len();
-    session.store.put(edits).map_err(|e| e.to_string())?;
+    let store = &mut session.store;
+    match expected {
+        None => store.put(edits),
+        Some(expected) => store.put_if(edits, expected),
+    }
+    .map_err(|error| only_if::explained(store, None, &error))?;
     Ok(json!({"written": written}))
 }
 
@@ -384,7 +470,7 @@ fn text<'a>(arguments: &'a Value, name: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("{name} is required and must be a string"))
 }
 
-fn refused(denied: Denied) -> String {
+pub(super) fn refused(denied: Denied) -> String {
     format!("refused: {denied}")
 }
 
