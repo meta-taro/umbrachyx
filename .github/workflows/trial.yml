@@ -12,7 +12,7 @@ permissions:
 jobs:
   trial:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v6
       - name: Build
@@ -25,8 +25,8 @@ jobs:
       - name: Trial
         run: |
           lscpu | head -20 > machine.txt
-          bash bench/trial-phases.sh out "$GITHUB_WORKSPACE/target/release/umbrachyx"
-          DELAY=50us bash bench/trial-phases.sh out "$GITHUB_WORKSPACE/target/release/umbrachyx"
+          bash bench/trial-spin.sh out "$GITHUB_WORKSPACE/target/release/umbrachyx"
+          DELAY=50us bash bench/trial-spin.sh out "$GITHUB_WORKSPACE/target/release/umbrachyx"
           cp machine.txt out/
       - uses: actions/upload-artifact@v4
         if: always()

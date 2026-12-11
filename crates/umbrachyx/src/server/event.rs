@@ -82,6 +82,15 @@ fn stay_awake_with(processors: usize) -> Duration {
     }
 }
 
+/// Trial only (#68): a duration in microseconds from the environment.
+fn trial_micros(name: &str) -> Option<Duration> {
+    std::env::var(name)
+        .ok()?
+        .parse()
+        .ok()
+        .map(Duration::from_micros)
+}
+
 /// Whether a socket that gave less than was asked for can be left without
 /// reading it again until it says it would block. On Unix every arrival is
 /// a new event, so the second read, one system call a request, is saved.
@@ -100,6 +109,21 @@ impl Queued {
     fn tell(&self) {
         *self.some.lock().unwrap_or_else(PoisonError::into_inner) = true;
         self.told.notify_one();
+    }
+
+    /// Trial only (#68): looks for `spin` before sleeping.
+    fn wait_spinning(&self, deadline: Option<Instant>, spin: Duration) {
+        let started = Instant::now();
+        while started.elapsed() < spin {
+            let mut some = self.some.lock().unwrap_or_else(PoisonError::into_inner);
+            if *some {
+                *some = false;
+                return;
+            }
+            drop(some);
+            std::hint::spin_loop();
+        }
+        self.wait(deadline);
     }
 
     /// Sleeps until told, or until `deadline` if there is one.
@@ -139,8 +163,9 @@ pub(super) fn spawn_writer(
         .spawn(move || {
             // When the oldest put not yet on disk must be.
             let mut due: Option<Instant> = None;
+            let spin = trial_micros("UMBRACHYX_TRIAL_WRITER_SPIN_US").unwrap_or(Duration::ZERO);
             loop {
-                queued.wait(due);
+                queued.wait_spinning(due, spin);
                 writer.write_queued();
                 for waker in &wakers {
                     // A failed wake leaves the replies for the next one.
@@ -229,7 +254,9 @@ pub(super) fn spawn(server: Server, number: usize) -> io::Result<Handle> {
         awaiting: HashSet::new(),
         next_token: 0,
         chunk: vec![0; READ_CHUNK],
-        stay_awake: stay_awake_with(thread::available_parallelism().map_or(1, usize::from)),
+        stay_awake: trial_micros("UMBRACHYX_TRIAL_STAY_AWAKE_US").unwrap_or_else(|| {
+            stay_awake_with(thread::available_parallelism().map_or(1, usize::from))
+        }),
     };
     thread::Builder::new()
         .name(format!("resp loop {number}"))
