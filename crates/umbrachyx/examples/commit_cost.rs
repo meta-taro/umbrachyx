@@ -10,7 +10,13 @@
 //! the tree together once more than that many wait, as a server's do
 //! while it has writes queued; none, and they enter it after each group.
 //!
-//! `cargo run --release --example commit_cost [-- <keys> <commits> [plain|sealed [group [waiting]]]]`
+//! With a number of keys to write among, larger than the keys the store
+//! starts with, those are spread evenly among that many and the commits
+//! write any of them: some of the writes then make a new key, as a
+//! client's do when it draws keys at random from more than it has
+//! written yet. Without it, every commit overwrites a key.
+//!
+//! `cargo run --release --example commit_cost [-- <keys> <commits> [plain|sealed [group [waiting [among]]]]]`
 
 use std::io;
 use std::time::Instant;
@@ -83,6 +89,11 @@ fn main() {
     let plain = args.next().as_deref() == Some("plain");
     let group: usize = args.next().and_then(|a| a.parse().ok()).unwrap_or(1);
     let waiting: usize = args.next().and_then(|a| a.parse().ok()).unwrap_or(0);
+    let among: usize = args
+        .next()
+        .and_then(|a| a.parse().ok())
+        .unwrap_or(keys)
+        .max(keys);
     let mut store = if plain {
         Store::open(Memory::default(), SystemClock).expect("opens")
     } else {
@@ -101,7 +112,7 @@ fn main() {
             .iter()
             .map(|&n| CommitRequest {
                 branch: "bench".to_owned(),
-                edits: vec![set(n)],
+                edits: vec![set(n * among / keys)],
                 provenance: by(),
             })
             .collect();
@@ -114,7 +125,7 @@ fn main() {
         x ^= x << 13;
         x ^= x >> 7;
         x ^= x << 17;
-        set(x as usize % keys)
+        set(x as usize % among)
     };
     for _ in 0..commits / group {
         if group == 1 {
@@ -131,14 +142,16 @@ fn main() {
         store.commit_all(requests).expect("commits");
     }
     store.settle();
-    let per = started.elapsed().as_nanos() / commits as u128;
+    // No commits, to count what filling the store costs, divide by one.
+    let divisor = commits.max(1) as u128;
+    let per = started.elapsed().as_nanos() / divisor;
     let started = Instant::now();
     for _ in 0..commits {
         std::hint::black_box(store.view());
     }
-    let view = started.elapsed().as_nanos() / commits as u128;
+    let view = started.elapsed().as_nanos() / divisor;
     println!(
-        "keys={keys} sealed={} group={group} waiting={waiting} commit_ns={per} view_ns={view}",
+        "keys={keys} sealed={} group={group} waiting={waiting} among={among} commit_ns={per} view_ns={view}",
         !plain
     );
 }

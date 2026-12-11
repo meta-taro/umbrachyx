@@ -1,0 +1,16 @@
+before among=1600000 group=8 waiting=0 instructions_per_commit=62649 cycles_per_commit=24160
+before among=1600000 group=8 waiting=512 instructions_per_commit=50537 cycles_per_commit=20944
+before among=1600000 group=64 waiting=0 instructions_per_commit=55175 cycles_per_commit=19333
+before among=1600000 group=64 waiting=512 instructions_per_commit=49720 cycles_per_commit=18971
+after among=1600000 group=8 waiting=0 instructions_per_commit=41244 cycles_per_commit=16913
+after among=1600000 group=8 waiting=512 instructions_per_commit=39438 cycles_per_commit=16758
+after among=1600000 group=64 waiting=0 instructions_per_commit=39323 cycles_per_commit=15976
+after among=1600000 group=64 waiting=512 instructions_per_commit=38904 cycles_per_commit=16519
+before among=1000000 group=8 waiting=0 instructions_per_commit=32957 cycles_per_commit=14389
+before among=1000000 group=8 waiting=512 instructions_per_commit=30939 cycles_per_commit=13690
+before among=1000000 group=64 waiting=0 instructions_per_commit=31069 cycles_per_commit=15061
+before among=1000000 group=64 waiting=512 instructions_per_commit=30477 cycles_per_commit=14067
+after among=1000000 group=8 waiting=0 instructions_per_commit=32900 cycles_per_commit=13952
+after among=1000000 group=8 waiting=512 instructions_per_commit=30904 cycles_per_commit=13495
+after among=1000000 group=64 waiting=0 instructions_per_commit=31054 cycles_per_commit=13008
+after among=1000000 group=64 waiting=512 instructions_per_commit=30413 cycles_per_commit=13274

@@ -1,0 +1,36 @@
+1,before,set-c8,90620.75,umbrachyx-tree=93 resp_commits=55 resp_loop_0=197 total=345
+1,before,set-c64,123915.74,umbrachyx-tree=77 resp_commits=29 resp_loop_0=77 total=183
+1,before,get-c50-P16,1278772.38,resp_loop_0=156 total=156
+1,before,set-c50-P16,416146.47,umbrachyx-tree=214 resp_commits=161 resp_loop_0=52 total=427
+1,after,set-c8,100452.03,umbrachyx-tree=71 resp_commits=49 resp_loop_0=171 total=291
+1,after,set-c64,134048.27,umbrachyx-tree=55 resp_commits=27 resp_loop_0=82 total=164
+1,after,get-c50-P16,1293661.00,resp_loop_0=155 total=155
+1,after,set-c50-P16,448229.50,umbrachyx-tree=197 resp_commits=145 resp_loop_0=50 total=392
+1,after-resting,set-c8,87108.02,umbrachyx-tree=59 resp_commits=47 resp_loop_0=139 total=245
+1,after-resting,set-c64,140845.08,umbrachyx-tree=53 resp_commits=28 resp_loop_0=65 total=146
+1,after-resting,get-c50-P16,1207000.62,resp_loop_0=165 total=165
+1,after-resting,set-c50-P16,458926.12,umbrachyx-tree=198 resp_commits=141 resp_loop_0=51 total=390
+2,before,set-c8,85836.91,umbrachyx-tree=98 resp_commits=55 resp_loop_0=196 total=349
+2,before,set-c64,154440.16,umbrachyx-tree=70 resp_commits=28 resp_loop_0=65 total=163
+2,before,get-c50-P16,1307189.62,resp_loop_0=152 total=152
+2,before,set-c50-P16,448229.50,umbrachyx-tree=210 resp_commits=147 resp_loop_0=51 total=408
+2,after,set-c8,106044.54,umbrachyx-tree=67 resp_commits=50 resp_loop_0=173 total=290
+2,after,set-c64,135593.22,umbrachyx-tree=58 resp_commits=27 resp_loop_0=78 total=163
+2,after,get-c50-P16,1273885.25,resp_loop_0=157 total=157
+2,after,set-c50-P16,451467.28,umbrachyx-tree=201 resp_commits=144 resp_loop_0=51 total=396
+2,after-resting,set-c8,94339.62,umbrachyx-tree=57 resp_commits=41 resp_loop_0=124 total=222
+2,after-resting,set-c64,143061.52,umbrachyx-tree=54 resp_commits=28 resp_loop_0=63 total=145
+2,after-resting,get-c50-P16,1238390.12,resp_loop_0=162 total=162
+2,after-resting,set-c50-P16,452488.69,umbrachyx-tree=202 resp_commits=144 resp_loop_0=50 total=396
+3,before,set-c8,91954.02,umbrachyx-tree=90 resp_commits=53 resp_loop_0=190 total=333
+3,before,set-c64,134408.59,umbrachyx-tree=73 resp_commits=29 resp_loop_0=73 total=175
+3,before,get-c50-P16,1257071.00,resp_loop_0=159 total=159
+3,before,set-c50-P16,459558.81,umbrachyx-tree=204 resp_commits=144 resp_loop_0=50 total=398
+3,after,set-c8,105988.34,umbrachyx-tree=64 resp_commits=49 resp_loop_0=174 total=287
+3,after,set-c64,127713.92,umbrachyx-tree=63 resp_commits=28 resp_loop_0=82 total=173
+3,after,get-c50-P16,1230769.25,resp_loop_0=160 total=160
+3,after,set-c50-P16,452693.50,umbrachyx-tree=202 resp_commits=142 resp_loop_0=52 total=396
+3,after-resting,set-c8,91324.20,umbrachyx-tree=57 resp_commits=45 resp_loop_0=132 total=234
+3,after-resting,set-c64,140944.33,umbrachyx-tree=52 resp_commits=28 resp_loop_0=66 total=146
+3,after-resting,get-c50-P16,1237623.75,resp_loop_0=160 total=160
+3,after-resting,set-c50-P16,404858.28,umbrachyx-tree=228 resp_commits=158 resp_loop_0=57 total=443

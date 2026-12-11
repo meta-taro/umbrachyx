@@ -14,7 +14,7 @@ use std::sync::Arc;
 mod diff;
 mod node;
 
-use node::{Child, Entry, Node, cut_leaves, split_internal, split_leaf};
+use node::{Child, Entry, Node, cut_gathered, cut_leaves, split_internal, split_leaf};
 
 /// Keys and values are shared, not copied, between versions.
 pub type Bytes = Arc<[u8]>;
@@ -230,6 +230,12 @@ impl Tree {
 /// replaced by one with the same keys, without working out the cuts again,
 /// and takes over the key index its predecessor built.
 ///
+/// A new key changes the leaf it lands in, and nearly always nothing
+/// above: unless it is the leaf's new last key or ends a node itself, the
+/// leaf is replaced by one leaf that ends where it did. A node whose
+/// children all end where they did is not cut again either, and keeps its
+/// index: it routes by the same keys.
+///
 /// When `before` is given, what each key of the batch held is pushed to
 /// it, in the batch's order.
 fn insert_into<'a>(
@@ -254,11 +260,14 @@ fn insert_into<'a>(
                 return (vec![Node::of_leaf(leaf.with_values(&places))], 0);
             }
             let (merged, added) = merge_sorted(leaf, batch, before);
-            (cut_leaves(merged.into_iter()), added)
+            (cut_gathered(merged), added)
         }
         Node::Internal { children, .. } => {
             let mut new_children = Vec::with_capacity(children.len() + 1);
             let mut added = 0;
+            // Whether every child so far was replaced by one node that
+            // ends where the child did.
+            let mut ends_are_kept = true;
             let mut rest = batch;
             // The first child not yet copied or replaced.
             let mut next = 0;
@@ -279,14 +288,16 @@ fn insert_into<'a>(
                 let (here, after) = rest.split_at(take);
                 let (replaced, count) =
                     insert_into(&child.node, level - 1, here, before.as_deref_mut());
+                ends_are_kept &= count == 0
+                    || matches!(&replaced[..], [one] if one.last_key() == Some(&child.last_key));
                 new_children.extend(replaced.into_iter().map(Child::of));
                 added += count;
                 rest = after;
                 next = at + 1;
             }
             new_children.extend_from_slice(&children[next..]);
-            if added == 0 {
-                return (vec![Node::internal_with_keys_of(node, new_children)], 0);
+            if ends_are_kept {
+                return (vec![Node::internal_with_keys_of(node, new_children)], added);
             }
             (split_internal(new_children, level), added)
         }
@@ -445,5 +456,56 @@ impl<'a> Iterator for Iter<'a> {
                 },
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(n: usize) -> Bytes {
+        format!("key:{n:08}").into_bytes().into()
+    }
+
+    /// The last key of each child of the root, and whether the root has
+    /// built the index lookups search them by.
+    fn root_keys(tree: &Tree) -> (Vec<Bytes>, bool) {
+        match &*tree.root {
+            Node::Internal {
+                children, index, ..
+            } => (
+                children.iter().map(|c| c.last_key.clone()).collect(),
+                index.get().is_some(),
+            ),
+            Node::Leaf { .. } => panic!("the tree is too small to have a node above its leaves"),
+        }
+    }
+
+    /// A new key nearly always lands inside a leaf and moves no node's
+    /// end: the nodes above then route by the keys they did. Cutting
+    /// them again and making their index again for every such key was a
+    /// fifth of what the thread that puts cells into the tree did.
+    #[test]
+    fn a_new_key_that_moves_no_end_leaves_the_node_above_its_index() {
+        let even: Vec<(Bytes, Bytes)> = (0..4_000).map(|n| (key(n * 2), key(n))).collect();
+        let tree = Tree::from_sorted(even.clone());
+        assert!(tree.get(&key(0)).is_some(), "a lookup builds the index");
+        let (ends, is_indexed) = root_keys(&tree);
+        assert!(is_indexed);
+
+        let mut kept = 0;
+        for n in (0..120).map(|n| n * 60 + 1) {
+            let with = tree.insert(key(n), key(n));
+
+            let (ends_with, is_indexed) = root_keys(&with);
+            if ends_with == ends {
+                assert!(is_indexed, "key {n} moved no end under the root");
+                kept += 1;
+            }
+            let mut all = even.clone();
+            all.insert(n / 2 + 1, (key(n), key(n)));
+            assert_eq!(with.root_hash(), Tree::from_sorted(all).root_hash());
+        }
+        assert!(kept > 60, "most new keys move no end: {kept} of 120");
     }
 }

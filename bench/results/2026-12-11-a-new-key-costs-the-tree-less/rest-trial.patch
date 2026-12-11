@@ -1,0 +1,199 @@
+diff --git a/crates/umbrachyx/src/store/committer.rs b/crates/umbrachyx/src/store/committer.rs
+index 1312ec3..22a69fd 100644
+--- a/crates/umbrachyx/src/store/committer.rs
++++ b/crates/umbrachyx/src/store/committer.rs
+@@ -132,6 +132,9 @@ trait Engine: Send + Sync {
+     /// Whether any cell is beside a tree, waiting or handed over.
+     #[cfg(test)]
+     fn has_cells_beside_the_trees(&self) -> bool;
++    /// How many trees the thread for them has brought.
++    #[cfg(test)]
++    fn trees_brought(&self) -> u64;
+ }
+ 
+ struct Core<S: Storage, C: Clock> {
+@@ -577,6 +580,11 @@ where
+             .as_ref()
+             .is_some_and(|store| store.cells_waiting() > 0 || store.has_cells_entering())
+     }
++
++    #[cfg(test)]
++    fn trees_brought(&self) -> u64 {
++        self.tree.get().map_or(0, TreeHand::brought)
++    }
+ }
+ 
+ /// Holds a store that many threads write to, grouping their commits.
+diff --git a/crates/umbrachyx/src/store/committer/tests.rs b/crates/umbrachyx/src/store/committer/tests.rs
+index 3377e84..39e9901 100644
+--- a/crates/umbrachyx/src/store/committer/tests.rs
++++ b/crates/umbrachyx/src/store/committer/tests.rs
+@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
+ use std::thread;
+ use std::time::{Duration, Instant};
+ 
++use super::tree::{GATHERS_FOR, RESTS_BELOW};
+ use super::{Committer, Writer};
+ use crate::log::{Edit, Storage};
+ use crate::store::{MAIN_BRANCH, Provenance, Store, SystemClock};
+@@ -158,3 +159,35 @@ fn cells_go_in_once_a_commit_never_waited_for_is_written() {
+     assert!(comes_to_rest(&writer));
+     drop(never_waited);
+ }
++
++/// Commits that come one at a time leave a cell or two each, and a tree
++/// made for every one of them pays for a whole path down it each time.
++/// The thread rests after a small batch, so however fast or slowly the
++/// commits come, it makes no more small trees than rests fit in the time.
++#[test]
++fn cells_of_commits_that_come_one_at_a_time_enter_the_tree_together() {
++    const COMMITS: usize = 400;
++    // Every batch here is a small one.
++    const { assert!(COMMITS < RESTS_BELOW) };
++    let committer = committer();
++    let writer = committer.writer();
++    let since = Instant::now();
++
++    for n in 0..COMMITS {
++        writer
++            .commit(MAIN_BRANCH, set(0, n), by(0))
++            .expect("commits");
++    }
++
++    assert!(comes_to_rest(&writer));
++    let rests = since.elapsed().as_micros() / GATHERS_FOR.as_micros();
++    let trees = u128::from(writer.engine.trees_brought());
++    assert!(
++        trees <= rests + 2,
++        "{trees} trees made of {COMMITS} cells with time for {rests} rests"
++    );
++    let keys = writer
++        .ask(|store| store.cells(MAIN_BRANCH, None, usize::MAX).len())
++        .expect("answered");
++    assert_eq!(keys, COMMITS);
++}
+diff --git a/crates/umbrachyx/src/store/committer/tree.rs b/crates/umbrachyx/src/store/committer/tree.rs
+index 5e6a88e..af66ebf 100644
+--- a/crates/umbrachyx/src/store/committer/tree.rs
++++ b/crates/umbrachyx/src/store/committer/tree.rs
+@@ -27,6 +27,7 @@
+ use std::sync::atomic::{AtomicBool, Ordering};
+ use std::sync::mpsc::{self, Sender};
+ use std::sync::{Mutex, Weak};
++use std::time::Duration;
+ 
+ use super::Core;
+ use super::turns::lock;
+@@ -43,6 +44,32 @@ const ENTER_TOGETHER: usize = 8_192;
+ /// behind.
+ pub(super) const CELLS_THAT_MAY_WAIT: usize = 1 << 20;
+ 
++/// Fewer cells than this put in, and the thread rests before it takes
++/// the next: they came a few at a time, from clients that wait for each
++/// answer, and the next few would be handed over the moment these are
++/// in. Many cells mean writes sent many at a time, which fill a batch
++/// without a rest; resting then only has more cells wait, and the more
++/// wait the longer each write takes to look among them
++/// (`docs/decisions.md`, "The thread that writes does less for each
++/// write").
++pub(super) const RESTS_BELOW: usize = 1_024;
++
++/// How long the thread rests after a small batch, for the cells written
++/// meanwhile to go in together. Every cell alone in its batch has the
++/// leaf it lands in and each node above copied for it; cells that enter
++/// together share the nodes near the root. A cell is read where it
++/// waits, so nobody waits for the rest.
++pub(super) const GATHERS_FOR: Duration = Duration::from_millis(2);
++
++/// How long the thread rests once it has put `cells` cells into a tree.
++fn rest_after(cells: usize) -> Duration {
++    if cells < RESTS_BELOW {
++        GATHERS_FOR
++    } else {
++        Duration::ZERO
++    }
++}
++
+ pub(super) struct TreeHand {
+     out: Mutex<Sender<Entering>>,
+     /// Whether cells are with the thread. Changed only by whoever holds
+@@ -51,6 +78,9 @@ pub(super) struct TreeHand {
+     /// Whether the thread has ended, which only a panic in it does while
+     /// this is alive.
+     is_gone: AtomicBool,
++    /// How many trees the thread has brought.
++    #[cfg(test)]
++    brought: std::sync::atomic::AtomicU64,
+ }
+ 
+ /// Says so when the thread ends by a panic.
+@@ -84,10 +114,18 @@ impl TreeHand {
+                     // Until no cell waits: nobody else brings the store
+                     // the next ones when no write follows.
+                     loop {
++                        let rest = rest_after(entering.cells());
+                         let entered = entering.enter();
++                        if !rest.is_zero() {
++                            std::thread::sleep(rest);
++                        }
+                         let Some(core) = gone.0.upgrade() else {
+                             return;
+                         };
++                        #[cfg(test)]
++                        if let Some(hand) = core.tree.get() {
++                            hand.brought.fetch_add(1, Ordering::Relaxed);
++                        }
+                         match core.take_in_entered(entered) {
+                             Some(next) => entering = next,
+                             None => break,
+@@ -100,9 +138,17 @@ impl TreeHand {
+             out: Mutex::new(out),
+             is_out: AtomicBool::new(false),
+             is_gone: AtomicBool::new(false),
++            #[cfg(test)]
++            brought: std::sync::atomic::AtomicU64::new(0),
+         })
+     }
+ 
++    /// How many trees the thread has brought.
++    #[cfg(test)]
++    pub(super) fn brought(&self) -> u64 {
++        self.brought.load(Ordering::Relaxed)
++    }
++
+     /// Hands over the cells that wait, if there are enough of them, or
+     /// if `is_idle`: nothing more is queued. The caller holds the store,
+     /// and has just written to it.
+@@ -151,3 +197,16 @@ impl TreeHand {
+         None
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn the_thread_rests_after_a_few_cells_and_not_after_many() {
++        assert_eq!(rest_after(1), GATHERS_FOR);
++        assert_eq!(rest_after(RESTS_BELOW - 1), GATHERS_FOR);
++        assert_eq!(rest_after(RESTS_BELOW), Duration::ZERO);
++        assert_eq!(rest_after(ENTER_TOGETHER), Duration::ZERO);
++    }
++}
+diff --git a/crates/umbrachyx/src/store/head.rs b/crates/umbrachyx/src/store/head.rs
+index c7117e5..1c56d73 100644
+--- a/crates/umbrachyx/src/store/head.rs
++++ b/crates/umbrachyx/src/store/head.rs
+@@ -87,6 +87,11 @@ pub struct Entered {
+ }
+ 
+ impl Entering {
++    /// How many cells are on their way in.
++    pub fn cells(&self) -> usize {
++        self.cells.cells.len()
++    }
++
+     /// Has each commit that wrote the first cell of a key keep what the
+     /// tree holds for it, then puts the cells in. Reads and makes; the
+     /// store is not needed.
