@@ -84,7 +84,9 @@ answers from the token itself:
 What a holder narrowed away is left out of the answer, and `key_prefix` is
 `null` when the narrowing left no key. `other_checks` counts checks in the
 token that the answer does not put into words, which someone can append
-with biscuit's own tools: each can only refuse more. `tables` names the
+with biscuit's own tools: each can only refuse more. A token whose
+appended blocks would take too much work to check is refused when the
+session starts. `tables` names the
 declared tables the token reaches; a table not declared keeps its history
 and is written with `commit`. `approve` says what the token carries, and
 no tool here approves.

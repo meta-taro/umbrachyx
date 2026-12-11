@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use biscuit_auth::AuthorizerBuilder;
 use biscuit_auth::builder::{Binary, Check, CheckKind, Op, Rule, Term};
 
-use super::{Denied, LIMITS, MAIN_BRANCH, Operation, Verified};
+use super::{Denied, LIMITS, MAIN_BRANCH, Operation, Verified, undecided};
 
 /// What the issuer granted less what every holder took away since.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,7 +57,7 @@ impl Verified {
         // A query sees the first block's facts only, as the policy does.
         let granted: Vec<(String,)> = authorizer
             .query("operation($o) <- operation_allowed($o)")
-            .map_err(|_| Denied::Invalid)?;
+            .map_err(|error| undecided(&error))?;
         let mut scope = Scope {
             operations: [Operation::Read, Operation::Write, Operation::Approve]
                 .into_iter()

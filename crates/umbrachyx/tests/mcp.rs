@@ -281,6 +281,28 @@ fn a_token_from_another_root_does_not_start_a_session() {
     assert_eq!(started.err(), Some(Denied::Invalid));
 }
 
+/// The token is this root's, so the refusal does not call it invalid.
+#[test]
+fn a_token_built_to_be_expensive_does_not_start_a_session() {
+    let dir = TempDir::new("costly");
+    let root = KeyPair::new();
+    let token = capability::issue(&root, &grant(SystemTime::now() + HOUR)).expect("issues");
+    let facts: String = (0..30).map(|i| format!("n({i});\n")).collect();
+    let block = biscuit_auth::BlockBuilder::new()
+        .code(format!(
+            "{facts}check if n($a), n($b), n($c), n($d), n($e), $a + $b < 0;"
+        ))
+        .expect("parses");
+    let costly = biscuit_auth::Biscuit::from(&token, root.public())
+        .and_then(|token| token.append(block))
+        .and_then(|token| token.to_vec())
+        .expect("appends");
+
+    let started = Session::new(store(&dir), &costly, root.public());
+
+    assert_eq!(started.err(), Some(Denied::TooCostly));
+}
+
 #[test]
 fn malformed_and_unknown_requests_get_json_rpc_errors() {
     let dir = TempDir::new("errors");

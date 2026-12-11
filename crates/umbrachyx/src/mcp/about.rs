@@ -202,12 +202,14 @@ fn tables<S: Storage, C: Clock>(session: &Session<S, C>, scope: &Scope) -> Vec<V
         .collect()
 }
 
-/// Refuses a token that has expired or is not valid, whatever it would
-/// have reached. A request of no key is otherwise out of scope, which
-/// says nothing against the token.
+/// Refuses a token that has expired or is not valid, and a check that
+/// gave no answer, whatever the token would have reached. A request of no
+/// key is otherwise out of scope, which says nothing against the token.
 fn still_valid<S: Storage, C: Clock>(session: &Session<S, C>) -> Result<(), String> {
     match session.check(Operation::Read, &session.holder.branch, "") {
-        Err(denied @ (Denied::Expired | Denied::Invalid)) => Err(refused(denied)),
+        Err(
+            denied @ (Denied::Expired | Denied::Invalid | Denied::TooCostly | Denied::Unfinished),
+        ) => Err(refused(denied)),
         Ok(()) | Err(Denied::OutOfScope | Denied::MainBranch) => Ok(()),
     }
 }
