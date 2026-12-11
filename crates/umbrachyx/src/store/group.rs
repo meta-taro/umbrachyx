@@ -10,7 +10,10 @@
 
 use std::collections::HashMap;
 
-use super::{Clock, Expected, Outcome, Request, Store, StoreError, new_commit};
+use super::{
+    Clock, CommitId, CommitRequest, Expected, Outcome, Provenance, Request, Store, StoreError,
+    new_commit,
+};
 use crate::log::{Commit, Edit, Storage};
 use crate::tree::Bytes;
 
@@ -77,6 +80,37 @@ impl Group {
 }
 
 impl<S: Storage, C: Clock> Store<S, C> {
+    /// As [`Store::commit`], made only if a key holds on `branch` what
+    /// the writer expects. Refused with [`StoreError::NotEqual`] and
+    /// what the key holds instead; a refusal writes nothing.
+    pub fn commit_if(
+        &mut self,
+        branch: &str,
+        edits: Vec<Edit>,
+        provenance: Provenance,
+        expected: Expected,
+    ) -> Result<CommitId, StoreError> {
+        let commit = Request::Commit(CommitRequest {
+            branch: branch.to_owned(),
+            edits,
+            provenance,
+        });
+        self.write_if(expected, commit)
+    }
+
+    /// As [`Store::put`], made only if a key of a table that keeps no
+    /// history holds what the writer expects. Refused as
+    /// [`Store::commit_if`] refuses.
+    pub fn put_if(&mut self, edits: Vec<Edit>, expected: Expected) -> Result<(), StoreError> {
+        self.write_if(expected, Request::Put(edits)).map(drop)
+    }
+
+    fn write_if(&mut self, expected: Expected, request: Request) -> Result<CommitId, StoreError> {
+        let request = Request::If(expected, Box::new(request));
+        let mut answers = self.write_requests(vec![request], false)?;
+        answers.pop().expect("one answer per request")
+    }
+
     /// Takes one request of a group: sealed and added to what the group
     /// writes, or refused on its own.
     pub(super) fn take(

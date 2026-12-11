@@ -1250,6 +1250,32 @@ checker to hold the shared secret that mints tokens.
   table is refused before the agent's branch is made. Why an agent is
   allowed this write at all is under [Tables that keep no
   history](#tables-that-keep-no-history-plain-and-plain-async).
+- **Both take `only_if`, a key and the value it must still hold.** It
+  is the MCP form of `SET ... IFEQ`: an agent reads, works, and writes
+  back only if nobody changed the key meanwhile. The store compares as
+  it applies the write, the way it does for the Redis server, and a
+  refusal adds nothing to the log.
+  - **A commit is compared with the agent's branch, where it goes**, and
+    with `main` before the agent's first commit, since `main` is what
+    the branch will start from. That first comparison is made before
+    the branch is, so a refusal leaves no empty branch behind; the
+    session is the log's only writer, so nothing changes between that
+    look and the commit.
+  - **The key compared must be one the token may read.** Whether the
+    write was made says whether the key held the value, and the refusal
+    says what it holds instead: both are reads. A key outside the
+    token, or a token that may write and not read, is refused as `get`
+    refuses it, before anything is compared, so the answer is the same
+    for a right guess and a wrong one. Showing the refusal without the
+    value was considered and left out: the yes or no alone lets values
+    be guessed one at a time.
+  - **The refusal is a sentence that starts with "nothing was
+    written"**, names the key and the branch it was read on, and gives
+    the value as `get` would. An agent reads the result as text, and
+    the first words are what it most needs to know.
+  - **A key that holds nothing matches no value**, as with `IFEQ`, so
+    "only if the key does not exist" cannot be said yet. It needs the
+    store's precondition to take "holds nothing", which it does not.
 - **An agent reads what became of its change with `status`.** It moves
   on while a change waits, so it has to be able to come back and ask. The
   answer is for the token's branch only and the tool takes no argument,
