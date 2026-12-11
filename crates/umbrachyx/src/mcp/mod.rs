@@ -8,6 +8,7 @@
 //! agent's requests. Only `initialize`, `ping`, `tools/list` and
 //! `tools/call` are served.
 
+mod about;
 mod tools;
 
 use std::io::{self, BufRead, Read, Write};
@@ -101,7 +102,7 @@ impl<S: Storage, C: Clock> Session<S, C> {
         let reply = match method {
             "initialize" => Ok(initialize(&params)),
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({ "tools": tools::list() })),
+            "tools/list" => Ok(json!({ "tools": tool_list() })),
             "tools/call" => self.call(&params),
             _ => Err((METHOD_NOT_FOUND, format!("no method {method:?}"))),
         };
@@ -114,8 +115,11 @@ impl<S: Storage, C: Clock> Session<S, C> {
     fn call(&mut self, params: &Value) -> Result<Value, (i64, String)> {
         let name = params.get("name").and_then(Value::as_str).unwrap_or("");
         let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
-        let outcome = tools::call(self, name, &arguments)
-            .ok_or_else(|| (INVALID_PARAMS, format!("no tool {name:?}")))?;
+        let outcome = match about::call(self, name, &arguments) {
+            Some(outcome) => outcome,
+            None => tools::call(self, name, &arguments)
+                .ok_or_else(|| (INVALID_PARAMS, format!("no tool {name:?}")))?,
+        };
         // A refusal or a bad argument is the tool's result, which the agent
         // reads, not a protocol error.
         let (text, is_error) = match outcome {
@@ -142,6 +146,16 @@ impl<S: Storage, C: Clock> Session<S, C> {
             now: SystemTime::now(),
         })
     }
+}
+
+/// The tools that read and write the data, then the ones an agent asks
+/// about itself with.
+fn tool_list() -> Value {
+    let mut tools = tools::list();
+    if let Value::Array(listed) = &mut tools {
+        listed.extend(about::list());
+    }
+    tools
 }
 
 fn initialize(params: &Value) -> Value {

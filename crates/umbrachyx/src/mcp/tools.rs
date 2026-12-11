@@ -224,7 +224,7 @@ fn readable<S: Storage, C: Clock>(
 /// column, under the prefix where it lies inside the table, under the
 /// table where the table lies inside the prefix. None when the two do not
 /// meet, or the table is not text, as keys a token names are.
-fn probes(prefix: &str, columns: &[String], table: &[u8]) -> Vec<String> {
+pub(super) fn probes(prefix: &str, columns: &[String], table: &[u8]) -> Vec<String> {
     let Ok(table) = std::str::from_utf8(table) else {
         return Vec::new();
     };
