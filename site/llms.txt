@@ -18,6 +18,12 @@ is served at `/umbrachyx/llms.txt` rather than at the domain root.
   takes keys to set or remove and a reason; it always goes to your branch.
   `put` writes only to tables declared to keep no history, directly, with no
   review and no undo, and only keys your token allows.
+- `commit` and `put` take an optional `only_if`, `{"key": ..., "value":
+  ...}`: the write is made only if that key still holds the value you
+  read (on your branch, or on `main` before your first commit). Otherwise
+  nothing is written and the result tells you what the key holds now;
+  read again and retry from that. A key that holds nothing matches no
+  value. Your token must be allowed to read the key.
 - After 0.3.0 (on the `develop` branch, not in a release yet) there are two
   more, neither taking arguments. `permissions` says what your token allows
   before you try: your branch, read and write, key prefix, columns, expiry,

@@ -92,6 +92,27 @@ no tool here approves.
 A value whose subject was erased comes back as `null` with
 `"erased": true`, so an agent can tell it from a value that was removed.
 
+`commit` and `put` take an optional `only_if`, for an agent that read a
+value and writes later:
+
+```json
+{"set": {"player/42/gems": "100"}, "why": "refund for ticket 8812",
+ "only_if": {"key": "player/42/gems", "value": "95"}}
+```
+
+The write is made only if the key still holds that value: on the agent's
+branch for a commit (on `main` before the agent's first commit), and in a
+table that keeps no history for a put. A key that holds nothing matches
+no value. Otherwise nothing is written, and the result says so and what
+the key holds now:
+
+```
+nothing was written: "player/42/gems" holds "70" on agent/support, not the value only_if expected. Read it again and retry from what it holds.
+```
+
+The token must be allowed to read the key named in `only_if`, as for
+`get`; if it is not, the call is refused before anything is compared.
+
 `put` is the one write that does not wait for a person. It reaches only
 tables that someone declared `plain` or `plain-async` (sessions, caches,
 counters), which have no branches to hold a write for review; the token
@@ -126,6 +147,7 @@ every branch, key and value with what was there before.
 | Write to another agent's branch | Refused: `commit` takes no branch | `writing_to_another_agents_branch_is_refused` |
 | Write another player's row or a column outside the token, alone or mixed with an allowed key | Refused: nothing written, not even the branch | `writing_outside_the_token_writes_nothing_at_all` |
 | Use `put` to write a table that keeps its history, skipping the branch and the review | Refused: the table keeps its history, and the token is asked first | `put_cannot_write_a_table_that_keeps_its_history` |
+| Learn a value outside the token by guessing it in `only_if` and watching whether the write is made | Refused before anything is compared, the same for a right guess and a wrong one; the value is not in the answer | `only_if_on_a_key_the_token_cannot_read_is_refused_without_its_value` in [`tests/mcp_write_if.rs`](../crates/umbrachyx/tests/mcp_write_if.rs) |
 | Use `put` on a table that keeps no history but lies outside the token, alone or mixed with an allowed key | Refused: nothing written | `put_cannot_write_a_plain_table_outside_the_token` |
 | Ask `status` about another agent's branch, to read its change or why it was rejected | Refused: `status` takes no branch, and its own answer holds nothing of the other | `status_shows_nothing_of_another_agents_branch` in [`tests/mcp_agent_view.rs`](../crates/umbrachyx/tests/mcp_agent_view.rs) |
 | Ask `permissions` to learn which tables exist outside its token | Only the tables the token reaches are named | `permissions_name_only_the_tables_the_token_reaches` in [`tests/mcp_agent_view.rs`](../crates/umbrachyx/tests/mcp_agent_view.rs) |

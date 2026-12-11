@@ -9,6 +9,7 @@
 //! `tools/call` are served.
 
 mod about;
+mod only_if;
 mod tools;
 
 use std::io::{self, BufRead, Read, Write};
