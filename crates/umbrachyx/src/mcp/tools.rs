@@ -177,11 +177,23 @@ fn history<S: Storage, C: Clock>(session: &Session<S, C>, arguments: &Value) -> 
 /// nothing at all, such as an expired one, is refused. `omitted_tables`
 /// names the latest-value tables the diff could not cover, among those the
 /// token may read.
+///
+/// A row holds a value from each side, `before` from `from` and `after`
+/// from `to`, so the token is asked about the key on both, as `get` would
+/// be. A key it may read on one side only is left out whole: half a row
+/// would read as a key that was added or removed, and would still say
+/// that the other side differs.
 fn diff<S: Storage, C: Clock>(session: &Session<S, C>, arguments: &Value) -> Outcome {
     let (from_name, to_name) = (text(arguments, "from")?, text(arguments, "to")?);
     let store = &session.store;
     let from = store.resolve(from_name).map_err(|e| e.to_string())?;
     let to = store.resolve(to_name).map_err(|e| e.to_string())?;
+    let mut sides = branches_of(session, from_name);
+    for branch in branches_of(session, to_name) {
+        if !sides.contains(&branch) {
+            sides.push(branch);
+        }
+    }
     let mut changes = Vec::new();
     for change in store
         .diff(Some(&from), Some(&to))
@@ -190,15 +202,13 @@ fn diff<S: Storage, C: Clock>(session: &Session<S, C>, arguments: &Value) -> Out
         let Ok(key) = std::str::from_utf8(&change.key) else {
             continue;
         };
-        match session.check(Operation::Read, to_name, key) {
-            Ok(()) => changes.push(report::value_change(&change)),
-            Err(Denied::OutOfScope) => {}
-            Err(denied) => return Err(refused(denied)),
+        if may_read(session, &sides, key)? {
+            changes.push(report::value_change(&change));
         }
     }
     let mut omitted = Vec::new();
     for table in store.omitted_tables(Some(&from), Some(&to)) {
-        if readable(session, to_name, &table)? {
+        if readable(session, &sides, &table)? {
             omitted.push(shown(Some(&table)));
         }
     }
@@ -210,22 +220,58 @@ fn diff<S: Storage, C: Clock>(session: &Session<S, C>, arguments: &Value) -> Out
     }))
 }
 
-/// Whether the token may read some key of `table` on `branch`, asked as
-/// a read of each key [`probes`] makes, so every check of the token counts:
-/// expiry, the operation, its narrowings. A token narrowed below what its
-/// issuer granted may be told no for a table it reaches; it is never told
-/// yes for one it does not. A token that allows nothing is refused.
+/// The branches the token is asked about for a side of a diff named
+/// `revision`, as [`Store::resolve`] reads the name: a branch, or a branch
+/// and `~n`, is that branch. A commit's id names no branch, and a token
+/// kept off a branch must not read that branch's commits by their ids, so
+/// it is asked about every branch.
+///
+/// [`Store::resolve`]: crate::store::Store::resolve
+fn branches_of<S: Storage, C: Clock>(session: &Session<S, C>, revision: &str) -> Vec<String> {
+    let exists = |name: &str| session.store.branches().any(|branch| branch == name);
+    let branch = match revision.rsplit_once('~') {
+        Some((branch, back)) if back.parse::<usize>().is_ok() => branch,
+        _ => revision,
+    };
+    if exists(branch) {
+        vec![branch.to_owned()]
+    } else {
+        session.store.branches().map(str::to_owned).collect()
+    }
+}
+
+/// Whether the token may read `key` on every one of `branches`. A token
+/// that allows nothing is refused.
+fn may_read<S: Storage, C: Clock>(
+    session: &Session<S, C>,
+    branches: &[String],
+    key: &str,
+) -> Result<bool, String> {
+    for branch in branches {
+        match session.check(Operation::Read, branch, key) {
+            Ok(()) => {}
+            Err(Denied::OutOfScope) => return Ok(false),
+            Err(denied) => return Err(refused(denied)),
+        }
+    }
+    Ok(true)
+}
+
+/// Whether the token may read some key of `table` on every one of
+/// `branches`, asked as a read of each key [`probes`] makes, so every check
+/// of the token counts: expiry, the operation, its narrowings. A token
+/// narrowed below what its issuer granted may be told no for a table it
+/// reaches; it is never told yes for one it does not. A token that allows
+/// nothing is refused.
 fn readable<S: Storage, C: Clock>(
     session: &Session<S, C>,
-    branch: &str,
+    branches: &[String],
     table: &[u8],
 ) -> Result<bool, String> {
     let holder = &session.holder;
     for key in probes(&holder.key_prefix, &holder.columns, table) {
-        match session.check(Operation::Read, branch, &key) {
-            Ok(()) => return Ok(true),
-            Err(Denied::OutOfScope) => {}
-            Err(denied) => return Err(refused(denied)),
+        if may_read(session, branches, &key)? {
+            return Ok(true);
         }
     }
     Ok(false)

@@ -17,6 +17,14 @@
   the token's branch. In the library, `Store::commit_if` and
   `Store::put_if` do the same without a committer. Its speed has not
   been measured.
+- **The MCP `diff` tool asks the token about both sides.** Each row
+  holds a value from `from` and a value from `to`; the token was asked
+  whether it may read the key on `to` only. It is now asked about both,
+  and a side named by a commit's id is asked about on every branch, so a
+  token whose holder kept it off a branch is shown nothing from that
+  branch. A key readable on one side only is left out, and so is a
+  table in `omitted_tables`. Tokens as `umbrachyx` issues and narrows
+  them read every branch alike and see the same diffs as before.
 - **An agent can ask what became of its change, and what its token
   allows.** Two MCP tools, neither taking arguments. `status` answers for
   the agent's own branch: whether its change is waiting, approved or
