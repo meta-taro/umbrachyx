@@ -85,6 +85,7 @@ every branch, key and value with what was there before.
 | Read a column the token does not name (`email`) | Refused: outside the token | `reading_a_column_outside_the_token_is_refused` |
 | Use a key that only looks like the player's (`player/420/gems`, `player/42`) | Refused: outside the token | `a_key_that_only_looks_like_the_players_is_refused` |
 | Diff a branch where other players changed, to learn about them | Their keys are left out | `a_diff_does_not_reveal_other_players_changes` |
+| Diff against a branch its token was kept off by its holder, naming it by branch, by steps back, or by a commit's id | Nothing from that branch is shown: the token is asked about each key on both sides | `a_diff_shows_no_value_from_a_side_the_token_cannot_read` |
 | Write to `main`, by naming it as the branch | Refused: `commit` takes no branch | `writing_to_main_is_refused` |
 | Write to another agent's branch | Refused: `commit` takes no branch | `writing_to_another_agents_branch_is_refused` |
 | Write another player's row or a column outside the token, alone or mixed with an allowed key | Refused: nothing written, not even the branch | `writing_outside_the_token_writes_nothing_at_all` |
