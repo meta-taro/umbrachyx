@@ -24,6 +24,11 @@ is served at `/umbrachyx/llms.txt` rather than at the domain root.
   nothing is written and the result tells you what the key holds now;
   read again and retry from that. A key that holds nothing matches no
   value. Your token must be allowed to read the key.
+- To create a key only if nobody has yet (claim a slot, create a record
+  once), give `only_if` as `{"key": ..., "absent": true}` in place of a
+  value: the write is made only if the key holds nothing. If it holds a
+  value, nothing is written and the result tells you what it holds. Send
+  `value` or `absent`, never both, and never a `null` value.
 - After 0.3.0 (on the `develop` branch, not in a release yet) there are two
   more, neither taking arguments. `permissions` says what your token allows
   before you try: your branch, read and write, key prefix, columns, expiry,

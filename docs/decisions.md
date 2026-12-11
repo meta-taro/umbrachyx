@@ -1303,9 +1303,29 @@ checker to hold the shared secret that mints tokens.
     written"**, names the key and the branch it was read on, and gives
     the value as `get` would. An agent reads the result as text, and
     the first words are what it most needs to know.
-  - **A key that holds nothing matches no value**, as with `IFEQ`, so
-    "only if the key does not exist" cannot be said yet. It needs the
-    store's precondition to take "holds nothing", which it does not.
+  - **A key that holds nothing matches no value**, as with `IFEQ`.
+    "Only if the key does not exist" is said another way, below.
+- **`only_if` with `"absent": true` in place of a value writes only if
+  the key holds nothing.** It is the MCP form of `SET ... NX`: claim a
+  slot, create a record once. It looks where a value would be compared
+  (the agent's branch, `main` before its first commit, a table without
+  history for a put), and is refused the same way, with what the key
+  holds.
+  - **A field of its own, not a null value.** `{"key": K, "value":
+    null}` was the other candidate. A null is what a client sends for a
+    value it failed to fill in, and read as "absent" it would turn that
+    mistake into a write that overwrites nothing but creates a key
+    nobody meant to create. So null is refused, with the form to send
+    instead, and `absent` says in a word what is asked.
+  - **`value` and `absent` exclude each other, and `absent` is only
+    ever `true`.** Both together ask for a key that holds a value and
+    holds none. `"absent": false` would have to mean "holds any value",
+    which no tool needs yet, so it is refused, not guessed at.
+  - **Whether a key exists is a read.** The token must be allowed to
+    read the key, as for a value: otherwise the yes or no of the write
+    would say which keys outside the token exist. The call is refused
+    before the key is looked at, the same whether or not it holds a
+    value.
 - **An agent reads what became of its change with `status`.** It moves
   on while a change waits, so it has to be able to come back and ask. The
   answer is for the token's branch only and the tool takes no argument,

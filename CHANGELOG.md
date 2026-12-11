@@ -7,8 +7,9 @@
   makes the write only if `K` still holds `V`: on the agent's branch for
   a commit (on `main` before its first commit, which is what the branch
   starts from), and in a table that keeps no history for a put. A key
-  that holds nothing matches no value, so this cannot ask for "only if
-  the key does not exist" yet. A refusal writes nothing, not the branch
+  that holds nothing matches no value; `"only_if": {"key": K, "absent":
+  true}` is how to ask for "only if the key does not exist" (below). A
+  refusal writes nothing, not the branch
   either, and says so, with the key and what it holds now, which is the
   value to try again from. The token must be allowed to read the key,
   as for `get`: otherwise the call is refused before anything is
@@ -73,6 +74,19 @@
   `Expected` now says what the key holds with `Holds::Value`,
   `Holds::Nothing` or `Holds::Anything` in place of a `value` field.
   Its speed has not been measured.
+- **An agent can create a key only if nobody has: `"only_if": {"key": K,
+  "absent": true}` on the MCP tools `commit` and `put`.** The write is
+  made only if `K` holds nothing where `only_if` looks: the agent's
+  branch for a commit (`main` before its first commit), a table that
+  keeps no history for a put. If it holds a value, nothing is written
+  and the result says `nothing was written: "K" holds "V" on <branch>,
+  where only_if expected it to hold nothing. Read it again and retry
+  from what it holds.` `value` and `absent` cannot be given together,
+  `absent` can only be `true`, and a `null` value is refused with what
+  to send instead, not read as absent. Whether a key holds anything is
+  a read: the token must be allowed to read the key, as for `get`, and
+  is refused the same way whether or not the key holds a value. In the
+  tool schema, `only_if` now requires only `key`.
 - **Writes with history sent many at a time cost the writing thread
   less.** The thread that applies commits no longer works out a key's
   fingerprint for every value it seals, hashes a commit's name in one

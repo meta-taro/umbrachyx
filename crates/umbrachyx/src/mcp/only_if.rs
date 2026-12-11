@@ -1,5 +1,5 @@
 //! `only_if`, the argument that makes `commit` and `put` write only if
-//! a key still holds the value the agent read.
+//! a key still holds the value the agent read, or still holds nothing.
 //!
 //! The comparison tells the agent whether the key holds a value, and a
 //! refusal what it holds instead. Both are reads, so the token must be
@@ -16,7 +16,7 @@ use crate::store::{Clock, Expected, Holds, MAIN_BRANCH, Store, StoreError};
 
 /// The name of the argument.
 pub(super) const ARGUMENT: &str = "only_if";
-const FIELDS: [&str; 2] = ["key", "value"];
+const FIELDS: [&str; 3] = ["key", "value", "absent"];
 
 /// What `tools/list` says the argument takes, under `description`.
 pub(super) fn schema(description: &str) -> Value {
@@ -25,9 +25,19 @@ pub(super) fn schema(description: &str) -> Value {
         "description": description,
         "properties": {
             "key": {"type": "string"},
-            "value": {"type": "string", "description": "The value the key was read holding"},
+            "value": {
+                "type": "string",
+                "description": "The value the key was read holding. Give this or absent, not \
+                                both.",
+            },
+            "absent": {
+                "type": "boolean",
+                "enum": [true],
+                "description": "true: the key must hold nothing, so the write creates it and \
+                                never overwrites it. Give this or value, not both.",
+            },
         },
-        "required": FIELDS,
+        "required": ["key"],
         "additionalProperties": false,
     })
 }
@@ -37,20 +47,50 @@ pub(super) fn parse(arguments: &Value) -> Result<Option<Expected>, String> {
     let Some(given) = arguments.get(ARGUMENT) else {
         return Ok(None);
     };
-    let malformed = || format!("{ARGUMENT} must be {{\"key\": ..., \"value\": ...}}, both strings");
+    let malformed = || {
+        format!(
+            "{ARGUMENT} must be {{\"key\": ..., \"value\": ...}} with the value the key holds, \
+             or {{\"key\": ..., \"absent\": true}} for a key that must hold nothing"
+        )
+    };
     let fields = given.as_object().ok_or_else(malformed)?;
     if let Some(other) = fields.keys().find(|name| !FIELDS.contains(&name.as_str())) {
-        return Err(format!("{ARGUMENT} takes no {other:?}, only key and value"));
+        return Err(format!(
+            "{ARGUMENT} takes no {other:?}, only key and either value or absent"
+        ));
     }
-    let field = |name| {
-        fields
-            .get(name)
-            .and_then(Value::as_str)
-            .ok_or_else(malformed)
+    let key = fields
+        .get("key")
+        .and_then(Value::as_str)
+        .ok_or_else(malformed)?;
+    let holds = match (fields.get("value"), fields.get("absent")) {
+        // Null is not read as absent: it is what a client sends for a
+        // value it failed to fill in.
+        (Some(Value::Null), _) => {
+            return Err(format!(
+                "{ARGUMENT} value must be a string, not null; for a key that must hold \
+                 nothing, send {{\"key\": ..., \"absent\": true}}"
+            ));
+        }
+        (_, Some(absent)) if absent != &Value::Bool(true) => {
+            return Err(format!(
+                "{ARGUMENT} absent must be true if it is given; to expect a value, send value \
+                 and leave absent out"
+            ));
+        }
+        (Some(_), Some(_)) => {
+            return Err(format!(
+                "{ARGUMENT} takes value or absent, not both: a key that holds a value is not \
+                 absent"
+            ));
+        }
+        (None, Some(_)) => Holds::Nothing,
+        (Some(value), None) => Holds::Value(value.as_str().ok_or_else(malformed)?.into()),
+        (None, None) => return Err(malformed()),
     };
     Ok(Some(Expected {
-        key: field("key")?.as_bytes().to_vec(),
-        holds: Holds::Value(field("value")?.as_bytes().to_vec()),
+        key: key.as_bytes().to_vec(),
+        holds,
     }))
 }
 
@@ -91,27 +131,33 @@ pub(super) fn require_held<S: Storage, C: Clock>(
     if expected.holds.is_met_by(held.as_deref()) {
         return Ok(());
     }
-    Err(refusal(store, Some(branch), &expected.key))
+    Err(refusal(store, Some(branch), expected))
 }
 
 /// What the agent is told of a write the store refused: for a key that
-/// did not hold what was expected, what it holds, read on `branch`, or
-/// on any branch for a put.
+/// did not hold what `expected` says, what it holds, read on `branch`,
+/// or on any branch for a put.
 pub(super) fn explained<S: Storage, C: Clock>(
     store: &Store<S, C>,
     branch: Option<&str>,
+    expected: Option<&Expected>,
     error: &StoreError,
 ) -> String {
-    match error {
-        StoreError::NotEqual { key, .. } => refusal(store, branch, key),
-        other => other.to_string(),
+    match (error, expected) {
+        (StoreError::NotEqual { .. }, Some(expected)) => refusal(store, branch, expected),
+        (other, _) => other.to_string(),
     }
 }
 
 /// Says that nothing was written, which key was compared, and what it
 /// holds now: the value to start again from. Only for a key the token
 /// was found to read ([`check_readable`]).
-fn refusal<S: Storage, C: Clock>(store: &Store<S, C>, branch: Option<&str>, key: &[u8]) -> String {
+fn refusal<S: Storage, C: Clock>(
+    store: &Store<S, C>,
+    branch: Option<&str>,
+    expected: &Expected,
+) -> String {
+    let key = expected.key.as_slice();
     // A put's key holds the same on every branch.
     let holds = match store.current(branch.unwrap_or(MAIN_BRANCH), key) {
         (Some(value), _) => shown(Some(&value)).to_string(),
@@ -119,9 +165,14 @@ fn refusal<S: Storage, C: Clock>(store: &Store<S, C>, branch: Option<&str>, key:
         (None, false) => "nothing".to_owned(),
     };
     let place = branch.map_or_else(String::new, |branch| format!(" on {branch}"));
+    let instead_of = match expected.holds {
+        Holds::Value(_) => format!("not the value {ARGUMENT} expected"),
+        Holds::Nothing => format!("where {ARGUMENT} expected it to hold nothing"),
+        Holds::Anything => format!("where {ARGUMENT} expected it to hold a value"),
+    };
     format!(
-        "nothing was written: {:?} holds {holds}{place}, not the value {ARGUMENT} expected. \
-         Read it again and retry from what it holds.",
+        "nothing was written: {:?} holds {holds}{place}, {instead_of}. Read it again and retry \
+         from what it holds.",
         text(key)
     )
 }
