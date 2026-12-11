@@ -991,7 +991,7 @@ checker to hold the shared secret that mints tokens.
 ## The server
 
 - **It speaks the Redis protocol (RESP2) for `GET`, `SET` (alone or with
-  `IFEQ`) and `PING`.**
+  `NX`, `XX` or `IFEQ`) and `PING`.**
   Existing clients work with it, and `valkey-benchmark` can measure it
   and Valkey with the same tool over the same loopback socket, which is
   what makes read latencies comparable.
@@ -1033,8 +1033,38 @@ checker to hold the shared secret that mints tokens.
     writers' refusals rest on: taken back, the key would hold the old
     value again and a second writer would win too. So it is written,
     with the puts answered before it, before it is answered.
-  - The other `SET` options are refused, `NX` and `XX` among
-    them, and `GET` without `IFEQ`.
+  - The other `SET` options are refused, and `GET` without `NX` or
+    `IFEQ`.
+- **`SET key value NX` writes only if the key holds nothing, and `SET
+  key value XX` only if it holds a value**, with Valkey's replies: `OK`,
+  or nil if the key was not set. A comparison with a value cannot say
+  "nobody has created this yet", because a key that holds nothing equals
+  no value; and that is the precondition an agent needs most often, to
+  claim a slot or to create a record once.
+  - **It is the same precondition as `IFEQ`, with something else
+    expected.** What a write expects of a key is a value, nothing, or
+    anything. It travels with the write and is checked where `IFEQ` is,
+    by the one thread that writes, against the key as the writes before
+    it leave it; and it waits for the disk on a plain-async table for
+    the same reason. Of the clients that create one key, one is
+    answered `OK`.
+  - **"Nothing" is what `GET` answers nil for**: a key never written, a
+    key removed, and a key whose value was erased with its subject. A
+    client that reads nil and then creates the key is not surprised.
+    The empty value is a value.
+  - **One condition per `SET`.** `NX`, `XX` and `IFEQ` exclude each
+    other, and giving two is a syntax error, as in Valkey.
+  - **`NX` takes `GET`, `XX` does not yet.** With `GET` the reply is
+    what the key held before. After an `NX` or an `IFEQ` that was made,
+    the condition itself says what that was: nothing, or the comparison
+    value. After an `XX` it is a value the client did not name, and a
+    write that was made is answered without what it replaced. Rather
+    than read it on the serving thread, where another connection's
+    write could land between the look and the write, `XX` with `GET` is
+    refused. `GET`, then `SET ... IFEQ`, says the same and is safe.
+  - **An option given twice is refused**, `NX NX` included, which
+    Valkey accepts. No client depends on it, and one rule for every
+    option is simpler to read than Valkey's two.
 - **`AUTH <token>` (or `AUTH <user> <token>`, as Redis takes a password)
   names who writes.** Started with the database's public key, the server
   checks a capability token as the MCP session does: its holder becomes

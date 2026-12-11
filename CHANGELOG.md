@@ -34,10 +34,30 @@
   clients that read one value and each write another, exactly one is
   answered `OK`. It works on every kind of table; on a plain-async
   table such a `SET` is answered only once it is on disk, unlike the
-  others there. Other `SET` options (`NX`, `XX`, `EX`, `GET`
-  alone) are still refused. In the library, `Writer::send_if` and
+  others there. Other `SET` options (`EX`, `GET` alone) are still
+  refused. In the library, `Writer::send_if` and
   `Writer::put_if` do the same for a commit and for puts. Its speed has
   not been measured.
+- **A write can say the key must not exist yet, or must exist: `SET key
+  value NX` and `SET key value XX`, as Valkey takes them.** Until now a
+  precondition could only name a value, and a key that holds nothing
+  equals no value, so "create this only if nobody has" could not be
+  said: claiming a slot, or creating a record once. With `NX` the key
+  is set only if it holds nothing; with `XX` only if it holds a value.
+  The reply is `OK`, or nil if the key was not set. `NX` with `GET`
+  replies what the key held before instead: nil says the key was set,
+  and a value is what was in the way. The key is looked at by the
+  thread that applies writes, in order with every other write, so of
+  the clients that create one key, exactly one is answered `OK`; on a
+  plain-async table the answer waits for the disk, as with `IFEQ`.
+  `NX`, `XX` and `IFEQ` exclude each other (a syntax error, as in
+  Valkey). A key that was removed, or whose value was erased with its
+  subject, holds nothing. `XX` with `GET` is refused with the other
+  options not taken: the reply would be the value replaced, which a
+  write that was made does not carry back yet. In the library,
+  `Expected` now says what the key holds with `Holds::Value`,
+  `Holds::Nothing` or `Holds::Anything` in place of a `value` field.
+  Its speed has not been measured.
 - **Writes with history sent many at a time cost the writing thread
   less.** The thread that applies commits no longer works out a key's
   fingerprint for every value it seals, hashes a commit's name in one

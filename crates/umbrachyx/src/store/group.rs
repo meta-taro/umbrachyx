@@ -2,11 +2,12 @@
 //! group is written as, and the precondition a request may carry.
 //!
 //! A request with a precondition is made only if a key holds what its
-//! writer expects. The key is read here, when the request is taken: by
-//! the one thread that writes, after every request before it and before
-//! any after. The requests before it in the same group are not applied
-//! yet, so what they write is remembered beside the group and read
-//! first: the comparison is with what the log will hold at that place.
+//! writer expects: a value, nothing or anything (see `Holds`). The key
+//! is read here, when the request is taken: by the one thread that
+//! writes, after every request before it and before any after. The
+//! requests before it in the same group are not applied yet, so what
+//! they write is remembered beside the group and read first: the
+//! comparison is with what the log will hold at that place.
 
 use std::collections::HashMap;
 
@@ -127,7 +128,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
         }
     }
 
-    /// Refuses a request whose writer expected a key to hold a value it
+    /// Refuses a request whose writer expected a key to hold what it
     /// does not hold: as the requests of the group before this one
     /// leave it, which is how the log will have them.
     fn require_held(
@@ -152,7 +153,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
             (None, Some(branch)) => self.get(branch, key),
             (None, None) => self.reveal(key, self.plain.get(key)),
         };
-        if held.as_deref() == Some(expected.value.as_slice()) {
+        if expected.holds.is_met_by(held.as_deref()) {
             return Ok(());
         }
         Err(StoreError::NotEqual {

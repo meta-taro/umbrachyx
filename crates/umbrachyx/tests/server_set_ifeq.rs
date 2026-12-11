@@ -281,14 +281,14 @@ fn options_that_are_not_taken_are_errors_and_set_nothing() {
     let dir = TempDir::new("options");
     let (_committer, address) = serve(dir.store());
     let mut client = connect(address);
-    let unsupported = "-ERR SET options other than IFEQ, and GET with it, are not supported";
+    let unsupported = "-ERR SET options other than NX, XX and IFEQ, and GET with NX or IFEQ, \
+                       are not supported";
 
     for (options, error) in [
         (&["IFEQ"][..], "-ERR syntax error"),
         (&["IFEQ", "free", "IFEQ", "free"], "-ERR syntax error"),
         (&["IFEQ", "free", "GET", "GET"], "-ERR syntax error"),
         (&["GET"], unsupported),
-        (&["NX"], unsupported),
         (&["IFEQ", "free", "EX", "10"], unsupported),
     ] {
         let mut args = vec!["SET", "task/7/owner", "agent-a"];

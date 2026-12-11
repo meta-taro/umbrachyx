@@ -29,8 +29,9 @@
 //! sharing syncs, and any other command waits for the SETs before it, so a
 //! GET reads what the same client set just before.
 //!
-//! `SET key value IFEQ comparison-value` sets the key only if it holds
-//! the comparison value when the write is applied (see `set`).
+//! `SET key value NX`, `XX` and `IFEQ comparison-value` set the key
+//! only if it holds nothing, a value, or the comparison value when the
+//! write is applied (see `set`).
 
 use std::fmt;
 use std::io::Write;

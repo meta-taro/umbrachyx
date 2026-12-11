@@ -723,7 +723,8 @@ impl Writer {
     /// `branch` what the writer expects. The key is read when the commit
     /// is applied, after every write queued before it and before any
     /// queued after: of the writers that expect one value and write
-    /// another, one is answered with a commit, and the rest with
+    /// another, or that expect nothing and write a value, one is
+    /// answered with a commit, and the rest with
     /// [`StoreError::NotEqual`] and what the key holds instead.
     pub fn send_if(
         &self,
