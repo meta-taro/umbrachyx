@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **An agent's write can say what it expects a key to hold: `only_if` on
+  the MCP tools `commit` and `put`.** `"only_if": {"key": K, "value": V}`
+  makes the write only if `K` still holds `V`: on the agent's branch for
+  a commit (on `main` before its first commit, which is what the branch
+  starts from), and in a table that keeps no history for a put. A key
+  that holds nothing matches no value, so this cannot ask for "only if
+  the key does not exist" yet. A refusal writes nothing, not the branch
+  either, and says so, with the key and what it holds now, which is the
+  value to try again from. The token must be allowed to read the key,
+  as for `get`: otherwise the call is refused before anything is
+  compared, the same whether the value was guessed right or wrong, so a
+  write cannot be used to learn a value. A commit still goes only to
+  the token's branch. In the library, `Store::commit_if` and
+  `Store::put_if` do the same without a committer. Its speed has not
+  been measured.
 - **A write can say what it expects the key to hold: `SET key value IFEQ
   comparison-value`, as Valkey 8.1 takes it.** The key is set only if it
   holds the comparison value when the write is applied; a key that holds

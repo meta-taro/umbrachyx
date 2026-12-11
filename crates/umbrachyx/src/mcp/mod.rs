@@ -8,6 +8,7 @@
 //! agent's requests. Only `initialize`, `ping`, `tools/list` and
 //! `tools/call` are served.
 
+mod only_if;
 mod tools;
 
 use std::io::{self, BufRead, Read, Write};

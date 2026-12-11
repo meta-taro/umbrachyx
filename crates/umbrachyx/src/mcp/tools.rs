@@ -1,6 +1,6 @@
 //! The tools an agent can call. Each checks the token for every key it
-//! touches before reading or writing it. Only `commit` writes, and only to
-//! the token's branch.
+//! touches before reading or writing it. `commit` writes only to the
+//! token's branch, and `put` only to tables that keep no history.
 //!
 //! Keys must be text, since tokens name keys by text prefixes. Values are
 //! returned as text when they are UTF-8 and as `{"hex": ...}` otherwise. A
@@ -9,15 +9,15 @@
 
 use serde_json::{Value, json};
 
-use super::Session;
+use super::{Session, only_if};
 use crate::capability::{Denied, Operation};
 use crate::log::{Edit, Storage};
 use crate::report::{self, shown};
 use crate::store::{Clock, MAIN_BRANCH, Provenance, short};
 
 /// The arguments `commit` takes. There is no branch among them.
-const COMMIT_ARGUMENTS: [&str; 3] = ["set", "remove", "why"];
-const PUT_ARGUMENTS: [&str; 2] = ["set", "remove"];
+const COMMIT_ARGUMENTS: [&str; 4] = ["set", "remove", "why", only_if::ARGUMENT];
+const PUT_ARGUMENTS: [&str; 3] = ["set", "remove", only_if::ARGUMENT];
 
 type Outcome = Result<Value, String>;
 
@@ -82,6 +82,12 @@ pub(super) fn list() -> Value {
                     },
                     "remove": {"type": "array", "items": {"type": "string"}},
                     "why": {"type": "string", "description": "The reason, kept with the commit"},
+                    "only_if": only_if::schema(
+                        "Commit only if this key still holds this value on the agent's branch \
+                         (on main before the first commit). Otherwise nothing is written and \
+                         the result says what the key holds. A key that holds nothing matches \
+                         no value.",
+                    ),
                 },
                 "required": ["why"],
                 "additionalProperties": false,
@@ -104,6 +110,11 @@ pub(super) fn list() -> Value {
                         "description": "Keys and their new values",
                     },
                     "remove": {"type": "array", "items": {"type": "string"}},
+                    "only_if": only_if::schema(
+                        "Write only if this key, of a table that keeps no history, still holds \
+                         this value. Otherwise nothing is written and the result says what the \
+                         key holds. A key that holds nothing matches no value.",
+                    ),
                 },
                 "additionalProperties": false,
             },
@@ -261,11 +272,19 @@ fn commit<S: Storage, C: Clock>(session: &mut Session<S, C>, arguments: &Value) 
         return Err("why must say why".to_owned());
     }
     let edits = edits(arguments)?;
+    let expected = only_if::parse(arguments)?;
     for edit in &edits {
         let key = std::str::from_utf8(&edit.key).expect("keys are read from JSON text");
         session
             .check(Operation::Write, &branch, key)
             .map_err(refused)?;
+    }
+    let exists = session.store.branches().any(|name| name == branch);
+    if let Some(expected) = &expected {
+        // The branch holds nothing until it is made from main, so main
+        // is what a first commit is compared with.
+        let compared = if exists { branch.as_str() } else { MAIN_BRANCH };
+        only_if::check_readable(session, compared, expected)?;
     }
     // Before the branch is made: a commit the store would refuse must
     // leave nothing behind, not even an empty branch.
@@ -278,7 +297,13 @@ fn commit<S: Storage, C: Clock>(session: &mut Session<S, C>, arguments: &Value) 
             String::from_utf8_lossy(&edit.key)
         ));
     }
-    if !session.store.branches().any(|name| name == branch) {
+    if !exists {
+        // The same goes for a commit that expected another value than
+        // main holds. Nothing else writes this store between this look
+        // and the commit: the session has it to itself.
+        if let Some(expected) = &expected {
+            only_if::require_held(&session.store, MAIN_BRANCH, expected)?;
+        }
         session
             .store
             .create_branch(&branch, MAIN_BRANCH)
@@ -289,10 +314,12 @@ fn commit<S: Storage, C: Clock>(session: &mut Session<S, C>, arguments: &Value) 
         why: why.to_owned(),
         approved_by: None,
     };
-    let id = session
-        .store
-        .commit(&branch, edits, provenance)
-        .map_err(|e| e.to_string())?;
+    let store = &mut session.store;
+    let id = match expected {
+        None => store.commit(&branch, edits, provenance),
+        Some(expected) => store.commit_if(&branch, edits, provenance, expected),
+    }
+    .map_err(|error| only_if::explained(store, Some(&branch), &error))?;
     Ok(json!({"branch": branch, "commit": short(&id)}))
 }
 
@@ -310,14 +337,27 @@ fn put<S: Storage, C: Clock>(session: &mut Session<S, C>, arguments: &Value) -> 
         ));
     }
     let edits = edits(arguments)?;
+    let expected = only_if::parse(arguments)?;
     for edit in &edits {
         let key = std::str::from_utf8(&edit.key).expect("keys are read from JSON text");
         session
             .check(Operation::Write, &session.holder.branch, key)
             .map_err(refused)?;
     }
+    if let Some(expected) = &expected {
+        // Such a key holds one value on every branch; the token is
+        // asked about the branch a `get` of it would read.
+        let branch = read_branch(session, &Value::Null)?;
+        only_if::check_readable(session, &branch, expected)?;
+        only_if::require_no_history(&session.store, expected)?;
+    }
     let written = edits.len();
-    session.store.put(edits).map_err(|e| e.to_string())?;
+    let store = &mut session.store;
+    match expected {
+        None => store.put(edits),
+        Some(expected) => store.put_if(edits, expected),
+    }
+    .map_err(|error| only_if::explained(store, None, &error))?;
     Ok(json!({"written": written}))
 }
 
@@ -384,7 +424,7 @@ fn text<'a>(arguments: &'a Value, name: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("{name} is required and must be a string"))
 }
 
-fn refused(denied: Denied) -> String {
+pub(super) fn refused(denied: Denied) -> String {
     format!("refused: {denied}")
 }
 
