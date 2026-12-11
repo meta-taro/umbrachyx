@@ -28,6 +28,9 @@
 //! together, in order. SETs sent together are written together,
 //! sharing syncs, and any other command waits for the SETs before it, so a
 //! GET reads what the same client set just before.
+//!
+//! `SET key value IFEQ comparison-value` sets the key only if it holds
+//! the comparison value when the write is applied (see `set`).
 
 use std::fmt;
 use std::io::Write;
@@ -51,6 +54,7 @@ mod replication;
 pub mod resp;
 mod review;
 mod session;
+mod set;
 mod tls;
 
 pub use history::MAX_PAGE;
@@ -324,13 +328,18 @@ impl Server {
             ("PING", [message]) => Reply::Bulk(Some(message.clone())),
             ("GET", [key]) => Reply::Bulk(self.reader.view().get_once(&self.branch, key)),
             ("AUTH", args) => session.authenticate(self.public_key, args),
-            ("SET", [key, value]) => {
-                match session.may_write(&self.branch, key, self.require_auth) {
-                    Ok(()) => return Some(self.set(key, value, session)),
+            ("SET", [key, value, options @ ..]) => {
+                let asked = session
+                    .may_write(&self.branch, key, self.require_auth)
+                    .and_then(|()| set::Condition::parse(options));
+                match asked {
+                    Ok(None) => return Some(self.set(key, value, session)),
+                    Ok(Some(condition)) => {
+                        return Some(self.set_if(key, value, condition, session));
+                    }
                     Err(refused) => refused,
                 }
             }
-            ("SET", [_, _, _, ..]) => Reply::Error("ERR SET options are not supported".to_owned()),
             ("PING" | "GET" | "SET", _) => Reply::Error(format!(
                 "ERR wrong number of arguments for '{}' command",
                 name.to_ascii_lowercase()
@@ -421,12 +430,21 @@ enum Step {
     /// A SET to a plain-async table, its value ready to be held: the
     /// thread that read it applies it, with the others it read.
     Early(Edit),
+    /// A SET with a precondition, answered once written or refused.
+    /// Boxed: it is rare, and every step would be as large as it is.
+    Conditional(Box<set::Conditional>),
 }
 
 fn is_set(command: &Command) -> bool {
     command
         .first()
         .is_some_and(|name| name.eq_ignore_ascii_case(b"SET"))
+}
+
+/// Whether the command is a `SET` of a key to a value and nothing more:
+/// the only kind a serving thread may hold itself.
+fn is_set_without_options(command: &Command) -> bool {
+    is_set(command) && command.len() == 3
 }
 
 fn set_reply<T>(answer: Result<T, StoreError>) -> Reply {

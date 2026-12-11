@@ -46,7 +46,10 @@ use mio::{Events, Interest, Poll, Token, Waker};
 
 use super::resp::{self, Reply};
 use super::session::Session;
-use super::{MAX_PENDING_OUT, READ_CHUNK, Server, Slot, Step, is_set, set_reply};
+use super::set::Conditional;
+use super::{
+    MAX_PENDING_OUT, READ_CHUNK, Server, Slot, Step, is_set, is_set_without_options, set_reply,
+};
 use crate::log::Edit;
 use crate::store::{HeldEarly, Pending, PendingPut, Writer};
 
@@ -277,6 +280,8 @@ enum Outgoing {
     Waiting(Pending),
     /// A `SET` to a table that keeps no history, being written.
     WaitingPut(PendingPut),
+    /// A `SET` with a precondition, being written or refused.
+    WaitingIf(Box<Conditional>),
     /// A reply held back behind one.
     Ready(Reply),
 }
@@ -491,6 +496,10 @@ impl Connection {
                     Some(answer) => set_reply(answer).write_to(&mut self.out),
                     None => return,
                 },
+                Outgoing::WaitingIf(conditional) => match conditional.poll() {
+                    Some(reply) => reply.write_to(&mut self.out),
+                    None => return,
+                },
                 Outgoing::Ready(reply) => reply.write_to(&mut self.out),
             }
             self.unanswered.pop_front();
@@ -563,7 +572,9 @@ impl Connection {
                     break Ok(());
                 }
                 Ok(Some((command, len))) => {
-                    if !is_set(&command) || self.early.len() >= MAX_EARLY {
+                    // A `SET` with options is queued as it is carried
+                    // out, and the ones held back here came before it.
+                    if !is_set_without_options(&command) || self.early.len() >= MAX_EARLY {
                         self.hold_early(server);
                         if !is_set(&command) && !self.unanswered.is_empty() {
                             // They went to the thread that writes after
@@ -583,6 +594,9 @@ impl Connection {
                         Some(Step::Put(put)) => {
                             self.hold_early(server);
                             self.unanswered.push_back(Outgoing::WaitingPut(put));
+                        }
+                        Some(Step::Conditional(conditional)) => {
+                            self.unanswered.push_back(Outgoing::WaitingIf(conditional));
                         }
                         Some(Step::Reply(reply)) => self.reply(reply),
                         None => {}

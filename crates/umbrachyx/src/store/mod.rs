@@ -47,6 +47,7 @@ pub mod backup;
 mod committer;
 mod export;
 pub mod follow;
+mod group;
 mod head;
 mod id;
 mod inspect;
@@ -130,6 +131,16 @@ pub struct CommitRequest {
     pub provenance: Provenance,
 }
 
+/// What a writer says a key holds: its write is made only if the key
+/// holds exactly this value when the write is applied, and is refused
+/// with [`StoreError::NotEqual`] otherwise. A key that holds nothing is
+/// equal to no value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Expected {
+    pub key: Vec<u8>,
+    pub value: Vec<u8>,
+}
+
 /// One thing a writer asks for: a commit, or writes to tables that keep
 /// no history.
 pub(crate) enum Request {
@@ -138,6 +149,9 @@ pub(crate) enum Request {
     /// Puts whose values are as the store holds them already: sealed by
     /// the thread that read them ([`View::held_early`]).
     SealedPut(Vec<Edit>),
+    /// The request, only if a key holds what the writer expects: on the
+    /// branch of a commit, or in a table without history for puts.
+    If(Expected, Box<Request>),
 }
 
 impl Request {
@@ -145,6 +159,16 @@ impl Request {
         match self {
             Self::Commit(request) => &request.edits,
             Self::Put(edits) | Self::SealedPut(edits) => edits,
+            Self::If(_, request) => request.edits(),
+        }
+    }
+
+    /// The branch a commit writes; puts write none.
+    fn branch(&self) -> Option<&str> {
+        match self {
+            Self::Commit(request) => Some(&request.branch),
+            Self::Put(_) | Self::SealedPut(_) => None,
+            Self::If(_, request) => request.branch(),
         }
     }
 }
@@ -350,6 +374,14 @@ pub enum StoreError {
     /// A put names this key, whose table keeps a history: its keys are
     /// written with a commit.
     NotPlain(Vec<u8>),
+    /// The write was to be made only if `key` held a value the writer
+    /// named ([`Expected`]), and it holds `held` instead: another value,
+    /// or nothing, which is also what a value whose subject was erased
+    /// reads as. Nothing was written.
+    NotEqual {
+        key: Vec<u8>,
+        held: Option<Bytes>,
+    },
     /// The branch has no change waiting at this head; the second field
     /// says why.
     NotWaiting(CommitId, NotWaiting),
@@ -458,6 +490,12 @@ impl fmt::Display for StoreError {
             Self::NotPlain(key) => write!(
                 f,
                 "{:?} is in a table that keeps its history; it is written with a commit",
+                String::from_utf8_lossy(key)
+            ),
+            // The value is left out: errors are printed and logged.
+            Self::NotEqual { key, .. } => write!(
+                f,
+                "{:?} does not hold the value the write expected; nothing was written",
                 String::from_utf8_lossy(key)
             ),
             Self::NoPast(name) => write!(
@@ -732,7 +770,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
         // Anything else in the group, and its keys are durable first.
         let holds_keys = may_answer_early
             && requests.iter().all(|request| match request {
-                Request::Commit(_) => false,
+                Request::Commit(_) | Request::If(..) => false,
                 Request::Put(edits) | Request::SealedPut(edits) => self.may_answer_early(edits),
             });
         if let Some(sealer) = &mut self.sealer {
@@ -748,49 +786,20 @@ impl<S: Storage, C: Clock> Store<S, C> {
                 sealer.make_keys_for(written)?;
             }
         }
-        let mut commits = Vec::new();
-        let mut puts = Vec::new();
-        let mut is_early = may_answer_early;
+        let has_conditions = requests
+            .iter()
+            .any(|request| matches!(request, Request::If(..)));
+        let mut group = group::Group::new(may_answer_early, has_conditions);
         let mut outcomes = Vec::with_capacity(requests.len());
         for request in requests {
-            outcomes.push(match request {
-                Request::Commit(mut request) => {
-                    request.edits = self.seal(request.edits)?;
-                    let refusal = self
-                        .require_branch(&request.branch)
-                        .and_then(|()| self.refuse_plain(&request.edits));
-                    match refusal {
-                        Ok(()) => {
-                            is_early = false;
-                            commits.push(new_commit(request, time, None));
-                            Outcome::Commit
-                        }
-                        Err(error) => Outcome::Refused(error),
-                    }
-                }
-                Request::Put(edits) => match self.refuse_not_plain(&edits) {
-                    Ok(()) => {
-                        is_early &= self.may_answer_early(&edits);
-                        puts.extend(self.seal(edits)?);
-                        Outcome::Put
-                    }
-                    Err(error) => Outcome::Refused(error),
-                },
-                Request::SealedPut(edits) => match self.refuse_not_plain(&edits) {
-                    Ok(()) => {
-                        is_early &= self.may_answer_early(&edits);
-                        puts.extend(edits);
-                        Outcome::Put
-                    }
-                    Err(error) => Outcome::Refused(error),
-                },
-            });
+            outcomes.push(self.take(request, time, &mut group)?);
         }
-        if is_early {
+        let mut puts = group.puts;
+        if group.is_early {
             // What does not fit under the bound is written like any other.
             puts = self.hold(puts)?.unwrap_or_default();
         }
-        let mut ids = self.write_both(commits, puts)?.into_iter();
+        let mut ids = self.write_both(group.commits, puts)?.into_iter();
         Ok(outcomes
             .into_iter()
             .map(|outcome| match outcome {
