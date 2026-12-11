@@ -636,3 +636,48 @@ fn a_token_that_reads_both_sides_is_shown_both() {
         );
     }
 }
+
+/// A diff comes a page at a time, and the page after is asked for with a
+/// cursor that names two commits. The cursor chooses no branch: the token
+/// is asked about the branches the call names, on every page, so a cursor
+/// made up to name main's commits shows a token kept off main nothing of
+/// main.
+#[test]
+fn a_made_up_cursor_shows_no_value_from_a_side_the_token_cannot_read() {
+    let dir = TempDir::new("diff-cursor-sides");
+    let store = main_moved_on(&dir);
+    let id = |branch: &str| store.head(branch).expect("has commits");
+    let (main_head, own_head) = (id(MAIN_BRANCH), id(BRANCH));
+    drop(store);
+    let hex = umbrachyx::store::hex;
+    let short = umbrachyx::store::short(&main_head);
+    // Main's newest commit against the branch's, from the first key on.
+    let cursor = format!("d1.{}.{}.", hex(&main_head), hex(&own_head));
+    let root = KeyPair::new();
+    for check in [
+        r#"check if branch("agent/support");"#,
+        r#"check if branch($b), $b != "main";"#,
+    ] {
+        let token = kept_to(&root, check);
+        let mut agent = Agent::start(open(&dir.log()), &token, root.public());
+
+        // Names the token may read do not lead to main's newest commit.
+        let own = json!({"from": "agent/support~1", "to": BRANCH, "after": cursor});
+        let refused = agent.refused("diff", own);
+        assert!(refused.contains("after"), "{check}: {refused}");
+
+        for from in ["main", "main~0", short.as_str()] {
+            let arguments = json!({"from": from, "to": BRANCH, "after": cursor});
+            let (text, _) = agent.call("diff", arguments);
+            assert!(!text.contains("7000"), "{check}, {from}: {text}");
+            assert!(!text.contains("shield"), "{check}, {from}: {text}");
+        }
+    }
+
+    // The same cursor is one a token that reads both sides goes on from.
+    let token = capability::issue(&root, &grant(SystemTime::now() + HOUR)).expect("issues");
+    let mut agent = Agent::start(open(&dir.log()), &token, root.public());
+    let arguments = json!({"from": "main", "to": BRANCH, "after": cursor});
+    let (text, is_error) = agent.call("diff", arguments);
+    assert!(!is_error && text.contains("7000"), "{text}");
+}

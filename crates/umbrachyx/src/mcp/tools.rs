@@ -10,10 +10,11 @@
 use serde_json::{Value, json};
 
 use super::Session;
+use super::paging::{self, DiffCursor, Page};
 use crate::capability::{Denied, Operation};
 use crate::log::{Edit, Storage};
 use crate::report::{self, shown};
-use crate::store::{Clock, MAIN_BRANCH, Provenance, short};
+use crate::store::{Clock, MAIN_BRANCH, Provenance, ValueChange, short};
 
 /// The arguments `commit` takes. There is no branch among them.
 const COMMIT_ARGUMENTS: [&str; 3] = ["set", "remove", "why"];
@@ -39,29 +40,58 @@ pub(super) fn list() -> Value {
         },
         {
             "name": "history",
-            "description": "Every change to one key, newest first: the value, the commit, \
-                            who made it, why, and who approved it. A key of a table that \
+            "description": "The changes to one key, newest first: the value, the commit, \
+                            who made it, why, and who approved it. Comes a page at a time, \
+                            50 changes unless `limit` says otherwise: when `more` is true, \
+                            call again with the same arguments and `after` set to the \
+                            page's `next` for the older changes. A key of a table that \
                             keeps only its latest value has none, and is refused.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "key": {"type": "string"},
                     "branch": {"type": "string"},
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": paging::MAX_LIMIT,
+                        "default": paging::DEFAULT_LIMIT,
+                        "description": "The most changes in one page",
+                    },
+                    "after": {
+                        "type": "string",
+                        "description": "The `next` of the page before, unchanged",
+                    },
                 },
                 "required": ["key"],
             },
         },
         {
             "name": "diff",
-            "description": "The keys whose values differ between two commits or branches. \
-                            Keys outside the agent's token are left out. Tables that keep \
-                            only latest values have no past on main; a diff that needs it \
-                            leaves them out and names them in omitted_tables.",
+            "description": "The keys whose values differ between two commits or branches, \
+                            in key order. Keys outside the agent's token are left out. Comes \
+                            a page at a time, 50 keys unless `limit` says otherwise: when \
+                            `more` is true, call again with the same arguments and `after` \
+                            set to the page's `next`. Later pages compare the same two \
+                            commits as the first, even if a branch has moved since. Tables \
+                            that keep only latest values have no past on main; a diff that \
+                            needs it leaves them out and names them in omitted_tables.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "from": {"type": "string", "description": "A branch, branch~N or a commit id"},
                     "to": {"type": "string"},
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": paging::MAX_LIMIT,
+                        "default": paging::DEFAULT_LIMIT,
+                        "description": "The most keys in one page",
+                    },
+                    "after": {
+                        "type": "string",
+                        "description": "The `next` of the page before, unchanged",
+                    },
                 },
                 "required": ["from", "to"],
             },
@@ -149,16 +179,36 @@ fn history<S: Storage, C: Clock>(session: &Session<S, C>, arguments: &Value) -> 
             String::from_utf8_lossy(table)
         ));
     }
-    let changes: Vec<Value> = session
+    let limit = paging::limit(arguments)?;
+    let after = paging::history_after(arguments)?;
+    // One more than the page holds, to know whether any remain. How many
+    // remain is not said: counting them would walk the whole history.
+    let cells = session
         .store
-        .history(&branch, key.as_bytes())
-        .into_iter()
-        .filter_map(|cell| {
-            let info = session.store.commit_info(&cell.changed_by)?;
-            Some(report::change(&cell, info))
-        })
-        .collect();
-    Ok(json!({"branch": branch, "key": key, "changes": changes}))
+        .history_page(&branch, key.as_bytes(), after.as_ref(), limit + 1)
+        .ok_or_else(paging::not_this_calls_cursor)?;
+    let mut page = Page::new(limit);
+    let mut taken = 0;
+    for cell in &cells {
+        if !page.has_room() {
+            break;
+        }
+        if let Some(info) = session.store.commit_info(&cell.changed_by) {
+            page.push(report::change(cell, info));
+        }
+        taken += 1;
+    }
+    let next = cells
+        .get(taken)
+        .and_then(|_| cells.get(taken.checked_sub(1)?))
+        .map(|last| paging::history_cursor(&last.changed_by));
+    Ok(json!({
+        "branch": branch,
+        "key": key,
+        "changes": page.into_rows(),
+        "more": next.is_some(),
+        "next": next,
+    }))
 }
 
 /// Keys the token cannot read are left out rather than refused, so a diff
@@ -172,29 +222,47 @@ fn history<S: Storage, C: Clock>(session: &Session<S, C>, arguments: &Value) -> 
 /// be. A key it may read on one side only is left out whole: half a row
 /// would read as a key that was added or removed, and would still say
 /// that the other side differs.
+///
+/// A page after the first compares the two commits its cursor names, the
+/// ones the first page compared. They must be commits the names in this
+/// call still lead back to: a cursor chooses where in a diff to go on, not
+/// which commits are read. The branches the token is asked about come
+/// from the names in the call on every page, never from the cursor, so a
+/// page after the first is asked about the same branches as the first:
+/// a side named by a branch reaches only commits of that branch's own
+/// line, and a side named by a commit's id is asked on every branch.
 fn diff<S: Storage, C: Clock>(session: &Session<S, C>, arguments: &Value) -> Outcome {
     let (from_name, to_name) = (text(arguments, "from")?, text(arguments, "to")?);
+    let limit = paging::limit(arguments)?;
+    let after = paging::diff_after(arguments)?;
     let store = &session.store;
-    let from = store.resolve(from_name).map_err(|e| e.to_string())?;
-    let to = store.resolve(to_name).map_err(|e| e.to_string())?;
+    let named_from = store.resolve(from_name).map_err(|e| e.to_string())?;
+    let named_to = store.resolve(to_name).map_err(|e| e.to_string())?;
+    let (from, to) = match &after {
+        None => (named_from, named_to),
+        Some(cursor)
+            if store.is_on_line_of(&cursor.from, &named_from)
+                && store.is_on_line_of(&cursor.to, &named_to) =>
+        {
+            (cursor.from, cursor.to)
+        }
+        Some(_) => return Err(paging::not_this_calls_cursor()),
+    };
     let mut sides = branches_of(session, from_name);
     for branch in branches_of(session, to_name) {
         if !sides.contains(&branch) {
             sides.push(branch);
         }
     }
-    let mut changes = Vec::new();
-    for change in store
+    let changes = store
         .diff(Some(&from), Some(&to))
-        .map_err(|e| e.to_string())?
-    {
-        let Ok(key) = std::str::from_utf8(&change.key) else {
-            continue;
-        };
-        if may_read(session, &sides, key)? {
-            changes.push(report::value_change(&change));
-        }
-    }
+        .map_err(|e| e.to_string())?;
+    let last_key = after.as_ref().map(|cursor| cursor.last_key.as_slice());
+    let (page, next_key) = diff_page(session, &sides, &changes, last_key, limit)?;
+    let next = next_key.map(|key| {
+        let last_key = key.to_vec();
+        DiffCursor { from, to, last_key }.text()
+    });
     let mut omitted = Vec::new();
     for table in store.omitted_tables(Some(&from), Some(&to)) {
         if readable(session, &sides, &table)? {
@@ -204,9 +272,64 @@ fn diff<S: Storage, C: Clock>(session: &Session<S, C>, arguments: &Value) -> Out
     Ok(json!({
         "from": from_name,
         "to": to_name,
-        "changes": changes,
+        "changes": page.into_rows(),
+        "more": next.is_some(),
+        "next": next,
         "omitted_tables": omitted,
     }))
+}
+
+/// The page of `changes`, which are in key order, after `last_key`: the
+/// ones the token may read on every one of `branches`, each asked of the
+/// token here. With it, the last key shown when a readable one remains
+/// after the page.
+///
+/// How many remain is not said. Every key costs a question to the token
+/// for each branch, and a count that skipped the question would tell the
+/// agent how many keys it cannot read have changed.
+fn diff_page<'c, S: Storage, C: Clock>(
+    session: &Session<S, C>,
+    branches: &[String],
+    changes: &'c [ValueChange],
+    last_key: Option<&[u8]>,
+    limit: usize,
+) -> Result<(Page, Option<&'c [u8]>), String> {
+    let allowed = |change: &ValueChange| -> Result<bool, String> {
+        match std::str::from_utf8(&change.key) {
+            Ok(key) => may_read(session, branches, key),
+            Err(_) => Ok(false),
+        }
+    };
+    // Asked of one key wherever the page starts, so a token that allows
+    // nothing is refused even when no change lies where it could read.
+    let is_text = |change: &&ValueChange| std::str::from_utf8(&change.key).is_ok();
+    if let Some(first) = changes.iter().find(is_text) {
+        allowed(first)?;
+    }
+    // No key outside the prefix the token was issued for can be read, and
+    // the keys inside it lie together: the rest are passed over unasked.
+    // Without this a token for one player would be asked about every key
+    // of a large diff to learn that nothing more is its own.
+    let prefix = session.holder.key_prefix.as_bytes();
+    let start = changes.partition_point(|change| {
+        *change.key < *prefix || last_key.is_some_and(|last| *change.key <= *last)
+    });
+    let mut page = Page::new(limit);
+    let mut last_shown = None;
+    for change in changes[start..]
+        .iter()
+        .take_while(|change| change.key.starts_with(prefix))
+    {
+        if !allowed(change)? {
+            continue;
+        }
+        if !page.has_room() {
+            return Ok((page, last_shown));
+        }
+        page.push(report::value_change(change));
+        last_shown = Some(&*change.key);
+    }
+    Ok((page, None))
 }
 
 /// The branches the token is asked about for a side of a diff named

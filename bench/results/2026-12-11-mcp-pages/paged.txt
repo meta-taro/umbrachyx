@@ -1,0 +1,15 @@
+commits=100000 keys=100000
+history: first answer 50 changes, 7291 bytes, 0.250 ms
+history: 2000 answers to read all 100000 changes, 14570826 bytes in all, largest 7291 bytes; ms an answer: least 0.173, median 2.893, most 12.440, last 6.264
+diff: first answer 50 changes, 3779 bytes, 32.414 ms
+diff: 2000 answers to read all 100000 changes, 8175616 bytes in all, largest 4099 bytes; ms an answer: least 28.021, median 40.401, most 274.981, last 73.496
+commits=100000 keys=100000
+history: first answer 50 changes, 7291 bytes, 0.656 ms
+history: 2000 answers to read all 100000 changes, 14570826 bytes in all, largest 7291 bytes; ms an answer: least 0.376, median 19.820, most 305.109, last 39.156
+diff: first answer 50 changes, 3779 bytes, 85.918 ms
+diff: 2000 answers to read all 100000 changes, 8175616 bytes in all, largest 4099 bytes; ms an answer: least 26.878, median 34.491, most 429.894, last 32.101
+commits=100000 keys=100000
+history: first answer 50 changes, 7291 bytes, 0.222 ms
+history: 2000 answers to read all 100000 changes, 14570826 bytes in all, largest 7291 bytes; ms an answer: least 0.171, median 2.827, most 8.697, last 6.195
+diff: first answer 50 changes, 3779 bytes, 30.052 ms
+diff: 2000 answers to read all 100000 changes, 8175616 bytes in all, largest 4099 bytes; ms an answer: least 28.203, median 31.781, most 170.063, last 45.722

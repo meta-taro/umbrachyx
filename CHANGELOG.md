@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- **The MCP `history` and `diff` tools answer a page at a time.** An
+  agent holds everything it reads as context, and both tools answered
+  with every change at once. An answer is now 50 rows unless the call
+  gives `limit` (200 at most), ends early once it reaches about 64 KiB,
+  and carries two new fields: `more`, whether rows remain, and `next`,
+  to send back as the new argument `after` for the page that follows
+  (`null` on the last page). `next` names commits, not a position: a
+  history goes on after the commit of the last change shown, and a diff
+  keeps comparing the two commits its first page compared, so writes
+  made meanwhile neither repeat a row nor skip one. It allows nothing:
+  the token is asked again on every page, and an `after` naming commits
+  the call's own arguments do not lead back to is refused. **A caller
+  that read the whole answer in one call must now follow `next`.** With
+  100,000 changes to a key the first answer went from 14.3 MB to 7,291
+  bytes and from 227–741 ms to under a millisecond; with a diff of
+  100,000 keys, from 7.7 MB to 3,779 bytes and from 1.6–4.7 s to
+  30–86 ms, on a laptop busy with other work
+  (`bench/results/2026-12-11-mcp-pages/`). Each page of a diff works
+  the diff out again, about 30 ms for 100,000 keys. The server's
+  `UMBRA.*` commands are unchanged.
 - **The MCP `diff` tool asks the token about both sides.** Each row
   holds a value from `from` and a value from `to`; the token was asked
   whether it may read the key on `to` only. It is now asked about both,

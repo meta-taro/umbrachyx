@@ -9,6 +9,7 @@
 //! `tools/call` are served.
 
 mod about;
+mod paging;
 mod tools;
 
 use std::io::{self, BufRead, Read, Write};
