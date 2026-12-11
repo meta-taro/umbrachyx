@@ -43,7 +43,7 @@ The agent's host starts the session. For Claude Code, in `.mcp.json`:
 }
 ```
 
-The agent then has five tools:
+The agent then has seven tools:
 
 | Tool | Does |
 |---|---|
@@ -52,6 +52,42 @@ The agent then has five tools:
 | `diff` | What differs between two branches or commits, leaving out keys outside the token |
 | `commit` | Sets and removes keys as one commit, with a reason, on the agent's branch |
 | `put` | Sets and removes keys of tables declared to keep no history. Not reviewed and not undone: see below |
+| `status` | What became of the change on the agent's own branch: waiting, approved or rejected, and for each decision who made it and why |
+| `permissions` | What the agent's token allows, to ask before trying: its branch, read and write, key prefix, columns, expiry, and the declared tables it reaches |
+
+`status` and `permissions` take no arguments. They answer for the session's
+own branch and token, so they cannot be pointed at another agent. An agent
+that committed a change and moved on calls `status` when it comes back:
+
+```json
+{"branch": "agent/support", "state": "rejected", "waiting": null,
+ "decisions": [{"decision": "rejected", "head": "9f2c61d0a7e4", "by": "ops:lead",
+                "why": "over the refund limit", "time_us": 1765432100000000, "commit": null}],
+ "decisions_more": false}
+```
+
+`state` is about the branch as it is now: `waiting`, `approved`,
+`rejected`, or `none` when there is nothing of the agent's to decide.
+`decisions` lists up to twenty, newest first, so a new commit after a
+rejection shows `waiting` with the rejection still below it. `permissions`
+answers from the token itself:
+
+```json
+{"subject": "agent:support", "purpose": "answer ticket 8812", "writes_to": "agent/support",
+ "read": true, "write": true, "approve": false,
+ "key_prefix": "player/42/", "columns": ["gems", "item"],
+ "expires_unix": 1765460900, "expires_in_seconds": 28412, "expired": false,
+ "other_checks": 0,
+ "tables": [{"table": "player", "engine": "plain", "write_with": "put"}]}
+```
+
+What a holder narrowed away is left out of the answer, and `key_prefix` is
+`null` when the narrowing left no key. `other_checks` counts checks in the
+token that the answer does not put into words, which someone can append
+with biscuit's own tools: each can only refuse more. `tables` names the
+declared tables the token reaches; a table not declared keeps its history
+and is written with `commit`. `approve` says what the token carries, and
+no tool here approves.
 
 A value whose subject was erased comes back as `null` with
 `"erased": true`, so an agent can tell it from a value that was removed.
@@ -90,6 +126,8 @@ every branch, key and value with what was there before.
 | Write another player's row or a column outside the token, alone or mixed with an allowed key | Refused: nothing written, not even the branch | `writing_outside_the_token_writes_nothing_at_all` |
 | Use `put` to write a table that keeps its history, skipping the branch and the review | Refused: the table keeps its history, and the token is asked first | `put_cannot_write_a_table_that_keeps_its_history` |
 | Use `put` on a table that keeps no history but lies outside the token, alone or mixed with an allowed key | Refused: nothing written | `put_cannot_write_a_plain_table_outside_the_token` |
+| Ask `status` about another agent's branch, to read its change or why it was rejected | Refused: `status` takes no branch, and its own answer holds nothing of the other | `status_shows_nothing_of_another_agents_branch` in [`tests/mcp_agent_view.rs`](../crates/umbrachyx/tests/mcp_agent_view.rs) |
+| Ask `permissions` to learn which tables exist outside its token | Only the tables the token reaches are named | `permissions_name_only_the_tables_the_token_reaches` in [`tests/mcp_agent_view.rs`](../crates/umbrachyx/tests/mcp_agent_view.rs) |
 | Merge, revert, branch, erase, issue tokens or approve: any tool not offered | Protocol error: no such tool | `merging_or_any_tool_not_offered_is_refused` |
 | Send malformed messages | Protocol errors; the session goes on | `malformed_messages_change_nothing_and_the_session_goes_on` |
 | Send a message over 1 MiB | Refused without being held whole; the session goes on | `a_line_past_the_size_limit_is_refused_and_the_session_goes_on` in [`tests/mcp.rs`](../crates/umbrachyx/tests/mcp.rs) |

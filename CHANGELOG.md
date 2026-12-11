@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **An agent can ask what became of its change, and what its token
+  allows.** Two MCP tools, neither taking arguments. `status` answers for
+  the agent's own branch: whether its change is waiting, approved or
+  rejected, and for each decision who made it, why, and the merge commit
+  of an approval, so an agent that moved on while a change waited reads
+  the rejection's reason when it comes back. `permissions` answers from
+  the token: who holds it, the branch its writes go to, whether it reads
+  and writes, the key prefix and columns left after any narrowing, when it
+  expires, and the declared tables it reaches with whether each is written
+  with `commit` or `put`. Neither can be pointed at another agent's
+  branch, `status` names no key, and `permissions` names no table the
+  token does not reach. The token format and the log are unchanged: the
+  reason for a decision was already recorded.
 - **A write can say what it expects the key to hold: `SET key value IFEQ
   comparison-value`, as Valkey 8.1 takes it.** The key is set only if it
   holds the comparison value when the write is applied; a key that holds
