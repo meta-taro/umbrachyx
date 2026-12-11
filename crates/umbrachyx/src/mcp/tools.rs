@@ -217,10 +217,20 @@ fn history<S: Storage, C: Clock>(session: &Session<S, C>, arguments: &Value) -> 
 /// names the latest-value tables the diff could not cover, among those the
 /// token may read.
 ///
+/// A row holds a value from each side, `before` from `from` and `after`
+/// from `to`, so the token is asked about the key on both, as `get` would
+/// be. A key it may read on one side only is left out whole: half a row
+/// would read as a key that was added or removed, and would still say
+/// that the other side differs.
+///
 /// A page after the first compares the two commits its cursor names, the
 /// ones the first page compared. They must be commits the names in this
 /// call still lead back to: a cursor chooses where in a diff to go on, not
-/// which commits are read.
+/// which commits are read. The branches the token is asked about come
+/// from the names in the call on every page, never from the cursor, so a
+/// page after the first is asked about the same branches as the first:
+/// a side named by a branch reaches only commits of that branch's own
+/// line, and a side named by a commit's id is asked on every branch.
 fn diff<S: Storage, C: Clock>(session: &Session<S, C>, arguments: &Value) -> Outcome {
     let (from_name, to_name) = (text(arguments, "from")?, text(arguments, "to")?);
     let limit = paging::limit(arguments)?;
@@ -238,18 +248,24 @@ fn diff<S: Storage, C: Clock>(session: &Session<S, C>, arguments: &Value) -> Out
         }
         Some(_) => return Err(paging::not_this_calls_cursor()),
     };
+    let mut sides = branches_of(session, from_name);
+    for branch in branches_of(session, to_name) {
+        if !sides.contains(&branch) {
+            sides.push(branch);
+        }
+    }
     let changes = store
         .diff(Some(&from), Some(&to))
         .map_err(|e| e.to_string())?;
     let last_key = after.as_ref().map(|cursor| cursor.last_key.as_slice());
-    let (page, next_key) = diff_page(session, to_name, &changes, last_key, limit)?;
+    let (page, next_key) = diff_page(session, &sides, &changes, last_key, limit)?;
     let next = next_key.map(|key| {
         let last_key = key.to_vec();
         DiffCursor { from, to, last_key }.text()
     });
     let mut omitted = Vec::new();
     for table in store.omitted_tables(Some(&from), Some(&to)) {
-        if readable(session, to_name, &table)? {
+        if readable(session, &sides, &table)? {
             omitted.push(shown(Some(&table)));
         }
     }
@@ -264,27 +280,24 @@ fn diff<S: Storage, C: Clock>(session: &Session<S, C>, arguments: &Value) -> Out
 }
 
 /// The page of `changes`, which are in key order, after `last_key`: the
-/// ones the token may read on `branch`, each asked of the token here. With
-/// it, the last key shown when a readable one remains after the page.
+/// ones the token may read on every one of `branches`, each asked of the
+/// token here. With it, the last key shown when a readable one remains
+/// after the page.
 ///
-/// How many remain is not said. Every key costs a question to the token,
-/// and a count that skipped the question would tell the agent how many
-/// keys it cannot read have changed.
+/// How many remain is not said. Every key costs a question to the token
+/// for each branch, and a count that skipped the question would tell the
+/// agent how many keys it cannot read have changed.
 fn diff_page<'c, S: Storage, C: Clock>(
     session: &Session<S, C>,
-    branch: &str,
+    branches: &[String],
     changes: &'c [ValueChange],
     last_key: Option<&[u8]>,
     limit: usize,
 ) -> Result<(Page, Option<&'c [u8]>), String> {
     let allowed = |change: &ValueChange| -> Result<bool, String> {
-        let Ok(key) = std::str::from_utf8(&change.key) else {
-            return Ok(false);
-        };
-        match session.check(Operation::Read, branch, key) {
-            Ok(()) => Ok(true),
-            Err(Denied::OutOfScope) => Ok(false),
-            Err(denied) => Err(refused(denied)),
+        match std::str::from_utf8(&change.key) {
+            Ok(key) => may_read(session, branches, key),
+            Err(_) => Ok(false),
         }
     };
     // Asked of one key wherever the page starts, so a token that allows
@@ -319,22 +332,58 @@ fn diff_page<'c, S: Storage, C: Clock>(
     Ok((page, None))
 }
 
-/// Whether the token may read some key of `table` on `branch`, asked as
-/// a read of each key [`probes`] makes, so every check of the token counts:
-/// expiry, the operation, its narrowings. A token narrowed below what its
-/// issuer granted may be told no for a table it reaches; it is never told
-/// yes for one it does not. A token that allows nothing is refused.
+/// The branches the token is asked about for a side of a diff named
+/// `revision`, as [`Store::resolve`] reads the name: a branch, or a branch
+/// and `~n`, is that branch. A commit's id names no branch, and a token
+/// kept off a branch must not read that branch's commits by their ids, so
+/// it is asked about every branch.
+///
+/// [`Store::resolve`]: crate::store::Store::resolve
+fn branches_of<S: Storage, C: Clock>(session: &Session<S, C>, revision: &str) -> Vec<String> {
+    let exists = |name: &str| session.store.branches().any(|branch| branch == name);
+    let branch = match revision.rsplit_once('~') {
+        Some((branch, back)) if back.parse::<usize>().is_ok() => branch,
+        _ => revision,
+    };
+    if exists(branch) {
+        vec![branch.to_owned()]
+    } else {
+        session.store.branches().map(str::to_owned).collect()
+    }
+}
+
+/// Whether the token may read `key` on every one of `branches`. A token
+/// that allows nothing is refused.
+fn may_read<S: Storage, C: Clock>(
+    session: &Session<S, C>,
+    branches: &[String],
+    key: &str,
+) -> Result<bool, String> {
+    for branch in branches {
+        match session.check(Operation::Read, branch, key) {
+            Ok(()) => {}
+            Err(Denied::OutOfScope) => return Ok(false),
+            Err(denied) => return Err(refused(denied)),
+        }
+    }
+    Ok(true)
+}
+
+/// Whether the token may read some key of `table` on every one of
+/// `branches`, asked as a read of each key [`probes`] makes, so every check
+/// of the token counts: expiry, the operation, its narrowings. A token
+/// narrowed below what its issuer granted may be told no for a table it
+/// reaches; it is never told yes for one it does not. A token that allows
+/// nothing is refused.
 fn readable<S: Storage, C: Clock>(
     session: &Session<S, C>,
-    branch: &str,
+    branches: &[String],
     table: &[u8],
 ) -> Result<bool, String> {
     let holder = &session.holder;
     for key in probes(&holder.key_prefix, &holder.columns, table) {
-        match session.check(Operation::Read, branch, &key) {
-            Ok(()) => return Ok(true),
-            Err(Denied::OutOfScope) => {}
-            Err(denied) => return Err(refused(denied)),
+        if may_read(session, branches, &key)? {
+            return Ok(true);
         }
     }
     Ok(false)
@@ -344,7 +393,7 @@ fn readable<S: Storage, C: Clock>(
 /// column, under the prefix where it lies inside the table, under the
 /// table where the table lies inside the prefix. None when the two do not
 /// meet, or the table is not text, as keys a token names are.
-fn probes(prefix: &str, columns: &[String], table: &[u8]) -> Vec<String> {
+pub(super) fn probes(prefix: &str, columns: &[String], table: &[u8]) -> Vec<String> {
     let Ok(table) = std::str::from_utf8(table) else {
         return Vec::new();
     };
