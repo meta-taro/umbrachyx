@@ -48,8 +48,8 @@ and how cheap a mistake is**.
 | Fills gaps by guessing | A database that does not guess: conflicts stop, and erased, removed and never-set are told apart | Built |
 | Reads wording poorly | Refusals in fixed words | Built over the Redis protocol |
 | Pays for every byte it reads | Small answers, in pages, and only what changed | Partly: counts per table for a change waiting; large diffs are not paged |
-| Probing by failing is costly | Asking what its token allows before trying | Not built |
-| Moves on while a change waits | Reading the decision and its reason later, by itself | Not built for agents: rejections are kept, and the agent's tools do not show them |
+| Probing by failing is costly | Asking what its token allows before trying | Built for MCP (`permissions`), after 0.3.0 |
+| Moves on while a change waits | Reading the decision and its reason later, by itself | Built for MCP (`status`), after 0.3.0 |
 | Sends again after a timeout | A write that is safe to send twice | Not built |
 | May leak what it reads | Reads recorded as writes are | Not built |
 | Acts on what the documentation says | Documentation that is run, limits that are written down, and the losing numbers published | Built |
