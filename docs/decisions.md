@@ -1207,6 +1207,33 @@ checker to hold the shared secret that mints tokens.
   A diff leaves out the keys the token cannot read instead of refusing,
   so an agent sees its own part of a wider change; a token that allows
   nothing at all, such as an expired one, is refused.
+- **`history` and `diff` answer a page at a time**, because an agent
+  pays for everything it reads with context: 50 rows unless the call
+  gives `limit`, 200 at most, and a page ends once it reaches about
+  64 KiB, since a count of rows bounds nothing when values are long. A
+  page says whether more remain (`more`) and what to send back as
+  `after` to go on (`next`), the names the server's `UMBRA.CELLS` uses.
+  It does not say how many remain: for a history that is a walk of all
+  of it, and for a diff a question to the token for every key, where a
+  count without the question would tell the agent how many keys it
+  cannot read have changed.
+- **`next` names commits, not a position, and allows nothing.** A
+  history goes on after the commit that made the last change shown; a
+  diff carries the two commits its first page compared and the last key
+  shown. Commits are only ever added, so neither moves under writes. An
+  offset was not taken: a change written between two pages would shift
+  every row after it. Nor is the cursor signed or remembered by the
+  session: the token is asked again on every page, and the store checks
+  that the commits a cursor names are ones the call's own arguments lead
+  back to, by walking the key's changes from the branch's newest for a
+  history, and the line of first parents from what `from` and `to` name
+  now for a diff. A cursor made up to name another branch's commits is
+  refused, so a token narrowed to one branch reads no other through it.
+  The walk makes a later page of a long history slower than the first
+  (6 to 39 ms 100,000 changes back, on a busy laptop), and a diff is
+  worked out again for each page (about 30 ms for 100,000 keys); keeping
+  either between calls would be state that must be dropped on every
+  write, and was left out until an agent is seen to need it.
 - **Reads go to the agent's own branch once it exists**, otherwise to
   `main`, unless the call names another branch.
 - **One tool writes: `commit`.** It takes the values to set, the keys to

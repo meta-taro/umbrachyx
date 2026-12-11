@@ -18,6 +18,12 @@ is served at `/umbrachyx/llms.txt` rather than at the domain root.
   takes keys to set or remove and a reason; it always goes to your branch.
   `put` writes only to tables declared to keep no history, directly, with no
   review and no undo, and only keys your token allows.
+- `history` and `diff` answer a page at a time: 50 rows unless you give
+  `limit` (200 at most). When the answer has `"more": true`, call again
+  with the same arguments and `after` set to the answer's `next`,
+  unchanged. Later pages of a diff compare the same two commits as the
+  first, even if a branch moved meanwhile. Your token is asked again on
+  every page.
 - Being wrong is cheap. A commit on your branch changes nothing in
   production. A person reads the diff from where your branch began and
   approves or rejects it; a rejection is kept with its reason

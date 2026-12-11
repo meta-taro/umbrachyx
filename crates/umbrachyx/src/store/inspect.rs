@@ -116,20 +116,89 @@ impl<S: Storage, C: Clock> Store<S, C> {
     /// page, not its whole history.
     /// A latest-value table keeps no history: its keys have none.
     pub(super) fn history_up_to(&self, branch: &str, key: &[u8], limit: usize) -> Vec<Cell> {
-        let mut history = Vec::new();
         if self.is_latest(key) {
-            return history;
+            return Vec::new();
+        }
+        self.changes_from(key, self.raw_cell(branch, key), limit)
+    }
+
+    /// The changes to `key` that `branch` can see, newest first, at most
+    /// `limit` of them: from the newest, or from the one before the
+    /// change the commit `after` made. `None` when `after` made no change
+    /// to `key` that `branch` can see, so naming a commit of another
+    /// branch reads nothing of it.
+    ///
+    /// Going on from `after` walks the key's changes down from the
+    /// branch's newest to find it: that walk, not the caller's word, is
+    /// what says the commit is on this branch. Commits are only ever
+    /// added, so the changes older than `after` stay the same however
+    /// many are written meanwhile.
+    pub fn history_page(
+        &self,
+        branch: &str,
+        key: &[u8],
+        after: Option<&CommitId>,
+        limit: usize,
+    ) -> Option<Vec<Cell>> {
+        let Some(after) = after else {
+            return Some(self.history_up_to(branch, key, limit));
+        };
+        let wanted = self.commits.get(after)?;
+        if self.is_latest(key) {
+            return None;
         }
         let mut cell = self.raw_cell(branch, key);
+        loop {
+            let current = cell?;
+            // Each older change was made by an earlier commit of the
+            // line, so one from before `after` means it is not here.
+            if self.commits.get(&current.changed_by)?.depth < wanted.depth {
+                return None;
+            }
+            cell = self.replaced_by(key, &current);
+            if current.changed_by == *after {
+                return Some(self.changes_from(key, cell, limit));
+            }
+        }
+    }
+
+    /// `first` and the changes to `key` before it, at most `limit`.
+    fn changes_from(&self, key: &[u8], first: Option<Cell>, limit: usize) -> Vec<Cell> {
+        let mut history = Vec::new();
+        let mut cell = first;
         while let Some(current) = cell.filter(|_| history.len() < limit) {
-            cell = self
-                .commits
-                .get(&current.changed_by)
-                .and_then(|commit| self.replaced(commit, commit.written(key)?))
-                .map(|bytes| decode_cell(&bytes));
+            cell = self.replaced_by(key, &current);
             history.push(self.revealed(key, current));
         }
         history
+    }
+
+    /// The cell of `key` that `cell` replaced, as stored.
+    fn replaced_by(&self, key: &[u8], cell: &Cell) -> Option<Cell> {
+        self.commits
+            .get(&cell.changed_by)
+            .and_then(|commit| self.replaced(commit, commit.written(key)?))
+            .map(|bytes| decode_cell(&bytes))
+    }
+
+    /// Whether `earlier` is `later` or a commit `later` was built on:
+    /// reached from it through first parents, as a branch's own line
+    /// goes. Costs the commits between the two.
+    pub fn is_on_line_of(&self, earlier: &CommitId, later: &CommitId) -> bool {
+        let (Some(start), Some(mut info)) = (self.commits.get(earlier), self.commits.get(later))
+        else {
+            return false;
+        };
+        let Some(between) = info.depth.checked_sub(start.depth) else {
+            return false;
+        };
+        for _ in 0..between {
+            match info.parent.and_then(|parent| self.commits.get(&parent)) {
+                Some(parent) => info = parent,
+                None => return false,
+            }
+        }
+        info.id == start.id
     }
 
     /// Stops after `limit` commits, so a long branch costs a page.
