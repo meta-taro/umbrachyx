@@ -9,6 +9,7 @@
 //! `tools/call` are served.
 
 mod about;
+mod only_if;
 mod paging;
 mod tools;
 
