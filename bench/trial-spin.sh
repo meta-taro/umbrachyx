@@ -44,7 +44,7 @@ ready() {
 
 # start <variant>: an Umbrachyx server with the variant's settings.
 start() {
-  local variant="$1" threads=() stay= wspin=
+  local variant="$1" threads=() stay= wspin= gather=
   case "$variant" in
     base) ;;
     stay0) stay=0 ;;
@@ -53,12 +53,15 @@ start() {
     t1stay0) threads=(--threads 1); stay=0 ;;
     wspin100) wspin=100 ;;
     wspin100stay0) wspin=100; stay=0 ;;
+    gather20) gather=20 ;;
+    gather100) gather=100 ;;
     *) echo "unknown variant $variant" >&2; exit 1 ;;
   esac
   dir="$(mktemp -d)"
   export UMBRACHYX_DB="$dir/log"
   "$bin" branch bench --from main >/dev/null
   env ${stay:+UMBRACHYX_TRIAL_STAY_AWAKE_US=$stay} ${wspin:+UMBRACHYX_TRIAL_WRITER_SPIN_US=$wspin} \
+    ${gather:+UMBRACHYX_TRIAL_GATHER_US=$gather} \
     "$bin" serve bench --port "$port" "${threads[@]}" 2>"$dir/serve.log" &
   server=$!
   ready
@@ -98,10 +101,11 @@ if [ -n "${DELAY:-}" ]; then
 fi
 
 for round in 1 2 3; do
-  for variant in valkey base stay0 stay200 t1 t1stay0 wspin100 wspin100stay0; do
+  for variant in valkey base t1 gather20 gather100; do
     if [ "$variant" = valkey ]; then start_valkey; else start "$variant"; fi
     row "$variant-d$tag-c8-r$round" -n 100000 -c 8 SET kv/bench/key:__rand_int__ "$value"
     row "$variant-d$tag-c64-r$round" -n 300000 -c 64 SET kv/bench/key:__rand_int__ "$value"
+    row "$variant-d$tag-get64-r$round" -n 1000000 -c 64 GET kv/bench/key:__rand_int__
     stop
   done
 done

@@ -103,9 +103,22 @@ const HAS_EDGE_ON_ARRIVAL: bool = cfg!(unix);
 pub(super) struct Queued {
     some: Mutex<bool>,
     told: Condvar,
+    /// Trial only (#68): serving threads reading their sockets now.
+    reading: std::sync::atomic::AtomicUsize,
 }
 
 impl Queued {
+    /// Trial only (#68): waits up to `at_most` for the serving threads
+    /// reading now to queue what they read, so one sync carries it.
+    fn gather(&self, at_most: Duration) {
+        let started = Instant::now();
+        while self.reading.load(std::sync::atomic::Ordering::Acquire) > 0
+            && started.elapsed() < at_most
+        {
+            std::hint::spin_loop();
+        }
+    }
+
     fn tell(&self) {
         *self.some.lock().unwrap_or_else(PoisonError::into_inner) = true;
         self.told.notify_one();
@@ -164,8 +177,10 @@ pub(super) fn spawn_writer(
             // When the oldest put not yet on disk must be.
             let mut due: Option<Instant> = None;
             let spin = trial_micros("UMBRACHYX_TRIAL_WRITER_SPIN_US").unwrap_or(Duration::ZERO);
+            let gather = trial_micros("UMBRACHYX_TRIAL_GATHER_US").unwrap_or(Duration::ZERO);
             loop {
                 queued.wait_spinning(due, spin);
+                queued.gather(gather);
                 writer.write_queued();
                 for waker in &wakers {
                     // A failed wake leaves the replies for the next one.
@@ -389,6 +404,8 @@ impl Loop {
     /// connection.
     fn take_turns(&mut self, ready: &[usize], again: &mut Vec<usize>) {
         let mut has_queued = false;
+        let reading = &self.server.queued.reading;
+        reading.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         for token in ready {
             if let Some(connection) = self.connections.get_mut(token) {
                 connection.deliver();
@@ -398,6 +415,7 @@ impl Loop {
                 has_queued |= std::mem::take(&mut connection.must_tell);
             }
         }
+        reading.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
         if has_queued {
             self.server.queued.tell();
         }
