@@ -18,6 +18,23 @@ is served at `/umbrachyx/llms.txt` rather than at the domain root.
   takes keys to set or remove and a reason; it always goes to your branch.
   `put` writes only to tables declared to keep no history, directly, with no
   review and no undo, and only keys your token allows.
+- `history` and `diff` answer a page at a time: 50 rows unless you give
+  `limit` (200 at most). When the answer has `"more": true`, call again
+  with the same arguments and `after` set to the answer's `next`,
+  unchanged. Later pages of a diff compare the same two commits as the
+  first, even if a branch moved meanwhile. Your token is asked again on
+  every page.
+- `commit` and `put` take an optional `only_if`, `{"key": ..., "value":
+  ...}`: the write is made only if that key still holds the value you
+  read (on your branch, or on `main` before your first commit). Otherwise
+  nothing is written and the result tells you what the key holds now;
+  read again and retry from that. A key that holds nothing matches no
+  value. Your token must be allowed to read the key.
+- To create a key only if nobody has yet (claim a slot, create a record
+  once), give `only_if` as `{"key": ..., "absent": true}` in place of a
+  value: the write is made only if the key holds nothing. If it holds a
+  value, nothing is written and the result tells you what it holds. Send
+  `value` or `absent`, never both, and never a `null` value.
 - After 0.3.0 (on the `develop` branch, not in a release yet) there are two
   more, neither taking arguments. `permissions` says what your token allows
   before you try: your branch, read and write, key prefix, columns, expiry,
@@ -39,6 +56,12 @@ is served at `/umbrachyx/llms.txt` rather than at the domain root.
   reply is `OK`, or nil if somebody changed the key meanwhile; add `GET`
   and the reply is what the key held, which is the value to start again
   from when it is not the one you compared with.
+- To create a key only if nobody has yet (claim a slot, create a record
+  once), `SET key value NX`: the reply is `OK`, or nil if the key
+  already holds a value. Add `GET` and the reply is nil if you created
+  it, and otherwise the value that was already there. `SET key value XX`
+  is the opposite: it writes only if the key already holds a value.
+  `NX`, `XX` and `IFEQ` cannot be combined, and `XX` does not take `GET`.
 - Over the Redis protocol, refusals say why in their first word: `NOAUTH`
   (no token), `NOPERM` (outside the token), `WRONGPASS` (bad token),
   `NOTWAITING` (nothing to decide there), `CONFLICT` (followed by the keys).

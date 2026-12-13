@@ -2,15 +2,19 @@
 //! group is written as, and the precondition a request may carry.
 //!
 //! A request with a precondition is made only if a key holds what its
-//! writer expects. The key is read here, when the request is taken: by
-//! the one thread that writes, after every request before it and before
-//! any after. The requests before it in the same group are not applied
-//! yet, so what they write is remembered beside the group and read
-//! first: the comparison is with what the log will hold at that place.
+//! writer expects: a value, nothing or anything (see `Holds`). The key
+//! is read here, when the request is taken: by the one thread that
+//! writes, after every request before it and before any after. The
+//! requests before it in the same group are not applied yet, so what
+//! they write is remembered beside the group and read first: the
+//! comparison is with what the log will hold at that place.
 
 use std::collections::HashMap;
 
-use super::{Clock, Expected, Outcome, Request, Store, StoreError, new_commit};
+use super::{
+    Clock, CommitId, CommitRequest, Expected, Outcome, Provenance, Request, Store, StoreError,
+    new_commit,
+};
 use crate::log::{Commit, Edit, Storage};
 use crate::tree::Bytes;
 
@@ -77,6 +81,37 @@ impl Group {
 }
 
 impl<S: Storage, C: Clock> Store<S, C> {
+    /// As [`Store::commit`], made only if a key holds on `branch` what
+    /// the writer expects. Refused with [`StoreError::NotEqual`] and
+    /// what the key holds instead; a refusal writes nothing.
+    pub fn commit_if(
+        &mut self,
+        branch: &str,
+        edits: Vec<Edit>,
+        provenance: Provenance,
+        expected: Expected,
+    ) -> Result<CommitId, StoreError> {
+        let commit = Request::Commit(CommitRequest {
+            branch: branch.to_owned(),
+            edits,
+            provenance,
+        });
+        self.write_if(expected, commit)
+    }
+
+    /// As [`Store::put`], made only if a key of a table that keeps no
+    /// history holds what the writer expects. Refused as
+    /// [`Store::commit_if`] refuses.
+    pub fn put_if(&mut self, edits: Vec<Edit>, expected: Expected) -> Result<(), StoreError> {
+        self.write_if(expected, Request::Put(edits)).map(drop)
+    }
+
+    fn write_if(&mut self, expected: Expected, request: Request) -> Result<CommitId, StoreError> {
+        let request = Request::If(expected, Box::new(request));
+        let mut answers = self.write_requests(vec![request], false)?;
+        answers.pop().expect("one answer per request")
+    }
+
     /// Takes one request of a group: sealed and added to what the group
     /// writes, or refused on its own.
     pub(super) fn take(
@@ -127,7 +162,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
         }
     }
 
-    /// Refuses a request whose writer expected a key to hold a value it
+    /// Refuses a request whose writer expected a key to hold what it
     /// does not hold: as the requests of the group before this one
     /// leave it, which is how the log will have them.
     fn require_held(
@@ -152,7 +187,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
             (None, Some(branch)) => self.get(branch, key),
             (None, None) => self.reveal(key, self.plain.get(key)),
         };
-        if held.as_deref() == Some(expected.value.as_slice()) {
+        if expected.holds.is_met_by(held.as_deref()) {
             return Ok(());
         }
         Err(StoreError::NotEqual {

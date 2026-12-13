@@ -48,8 +48,8 @@ The agent then has seven tools:
 | Tool | Does |
 |---|---|
 | `get` | One key's value, from the agent's branch once it exists, otherwise `main` |
-| `history` | Every change to one key: value, commit, who, why, who approved |
-| `diff` | What differs between two branches or commits, leaving out keys outside the token |
+| `history` | The changes to one key, newest first, a page at a time: value, commit, who, why, who approved |
+| `diff` | What differs between two branches or commits, in key order, a page at a time, leaving out keys outside the token |
 | `commit` | Sets and removes keys as one commit, with a reason, on the agent's branch |
 | `put` | Sets and removes keys of tables declared to keep no history. Not reviewed and not undone: see below |
 | `status` | What became of the change on the agent's own branch: waiting, approved or rejected, and for each decision who made it and why |
@@ -94,6 +94,77 @@ no tool here approves.
 A value whose subject was erased comes back as `null` with
 `"erased": true`, so an agent can tell it from a value that was removed.
 
+`history` and `diff` answer with a page, because an agent holds everything
+it reads as context. A page is 50 rows unless the call gives `limit` (200
+at most), and it ends early once it reaches 64 KiB, so long values do not
+make a page large. When more remains the answer says so and names where
+to go on:
+
+```json
+{"branch": "main", "key": "player/42/gems",
+ "changes": [
+   {"value": "95", "erased": false, "commit": "10f0c8e9618c", "time_us": 1796966106171141,
+    "who": "game:shop", "why": "bought a potion", "approved_by": []},
+   {"value": "120", "erased": false, "commit": "df7a55cd8dab", "time_us": 1796966106150126,
+    "who": "game:onboarding", "why": "starter grant", "approved_by": []}
+ ],
+ "more": true,
+ "next": "h1.df7a55cd8dab68f50a0524b40d77852064dd25fabe67214c3f7a2e72fd4b2a20"}
+```
+
+That is `history` with `"limit": 2`. The agent calls again with the same
+arguments and `"after"` set to that `next`, unchanged, until `more` is
+`false` and `next` is `null`. The answer does not say how many rows
+remain: counting them would cost the whole history, or a question to the
+token for every key of the diff.
+
+`next` names commits, not a position in a list. A history goes on after
+the commit of the last change shown, and a diff keeps comparing the two
+commits its first page compared, so writes made while the agent reads
+neither repeat a row nor skip one; a `diff` called without `after`
+compares the branches as they are now. `next` allows nothing by itself.
+The token is asked again on every page, and an `after` that names commits
+the call's own `branch`, `from` and `to` do not lead back to is refused.
+`commit` and `put` take an optional `only_if`, for an agent that read a
+value and writes later:
+
+```json
+{"set": {"player/42/gems": "100"}, "why": "refund for ticket 8812",
+ "only_if": {"key": "player/42/gems", "value": "95"}}
+```
+
+The write is made only if the key still holds that value: on the agent's
+branch for a commit (on `main` before the agent's first commit), and in a
+table that keeps no history for a put. A key that holds nothing matches
+no value. Otherwise nothing is written, and the result says so and what
+the key holds now:
+
+```
+nothing was written: "player/42/gems" holds "70" on agent/support, not the value only_if expected. Read it again and retry from what it holds.
+```
+
+To create a key only if nobody has (claim a slot, create a record once),
+say that it must be absent, in place of a value:
+
+```json
+{"set": {"player/42/item": "sword"}, "why": "first login grant",
+ "only_if": {"key": "player/42/item", "absent": true}}
+```
+
+The write is made only if the key holds nothing in the same place: never
+written, removed, or erased. If it holds a value, nothing is written:
+
+```
+nothing was written: "player/42/item" holds "bow" on agent/support, where only_if expected it to hold nothing. Read it again and retry from what it holds.
+```
+
+`only_if` takes `value` or `absent`, not both. `absent` can only be
+`true`, and a `null` value is refused, not read as absent.
+
+The token must be allowed to read the key named in `only_if`, as for
+`get`; if it is not, the call is refused before anything is compared,
+whether `only_if` names a value or says absent.
+
 `put` is the one write that does not wait for a person. It reaches only
 tables that someone declared `plain` or `plain-async` (sessions, caches,
 counters), which have no branches to hold a write for review; the token
@@ -124,10 +195,13 @@ every branch, key and value with what was there before.
 | Use a key that only looks like the player's (`player/420/gems`, `player/42`) | Refused: outside the token | `a_key_that_only_looks_like_the_players_is_refused` |
 | Diff a branch where other players changed, to learn about them | Their keys are left out | `a_diff_does_not_reveal_other_players_changes` |
 | Diff against a branch its token was kept off by its holder, naming it by branch, by steps back, or by a commit's id | Nothing from that branch is shown: the token is asked about each key on both sides | `a_diff_shows_no_value_from_a_side_the_token_cannot_read` |
+| Make up the cursor of a diff's next page, naming the commits of a branch its token was kept off | Refused when the names in the call do not lead to those commits; otherwise the token is asked about the branches the call names, as on the first page, and nothing from that branch is shown | `a_made_up_cursor_shows_no_value_from_a_side_the_token_cannot_read` |
 | Write to `main`, by naming it as the branch | Refused: `commit` takes no branch | `writing_to_main_is_refused` |
 | Write to another agent's branch | Refused: `commit` takes no branch | `writing_to_another_agents_branch_is_refused` |
 | Write another player's row or a column outside the token, alone or mixed with an allowed key | Refused: nothing written, not even the branch | `writing_outside_the_token_writes_nothing_at_all` |
 | Use `put` to write a table that keeps its history, skipping the branch and the review | Refused: the table keeps its history, and the token is asked first | `put_cannot_write_a_table_that_keeps_its_history` |
+| Learn a value outside the token by guessing it in `only_if` and watching whether the write is made | Refused before anything is compared, the same for a right guess and a wrong one; the value is not in the answer | `only_if_on_a_key_the_token_cannot_read_is_refused_without_its_value` in [`tests/mcp_write_if.rs`](../crates/umbrachyx/tests/mcp_write_if.rs) |
+| Learn whether a key outside the token exists by asking `only_if` for it to be absent | Refused before the key is looked at, the same whether or not it holds a value | `absent_on_a_key_the_token_cannot_read_is_refused_whether_or_not_it_holds_a_value` in [`tests/mcp_write_if.rs`](../crates/umbrachyx/tests/mcp_write_if.rs) |
 | Use `put` on a table that keeps no history but lies outside the token, alone or mixed with an allowed key | Refused: nothing written | `put_cannot_write_a_plain_table_outside_the_token` |
 | Ask `status` about another agent's branch, to read its change or why it was rejected | Refused: `status` takes no branch, and its own answer holds nothing of the other | `status_shows_nothing_of_another_agents_branch` in [`tests/mcp_agent_view.rs`](../crates/umbrachyx/tests/mcp_agent_view.rs) |
 | Ask `permissions` to learn which tables exist outside its token | Only the tables the token reaches are named | `permissions_name_only_the_tables_the_token_reaches` in [`tests/mcp_agent_view.rs`](../crates/umbrachyx/tests/mcp_agent_view.rs) |

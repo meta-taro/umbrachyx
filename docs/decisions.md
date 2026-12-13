@@ -964,6 +964,85 @@ checker to hold the shared secret that mints tokens.
   fill four processors. **Look again if** the writing thread is made
   cheap enough that cells pile up beside the tree, or its bound of
   about a million waiting cells is reached.
+- **A new key costs the tree less** (2026-12-11; measured, taken). Under
+  64 clients that each wait for their reply, the tree thread spends
+  more processor time than any other thread of the server: 42% of the
+  server's samples in a Linux container with 2 processors, against 39%
+  for the thread that serves and 19% for the one that writes
+  ([`bench/results/2026-12-11-a-new-key-costs-the-tree-less/`](../bench/results/2026-12-11-a-new-key-costs-the-tree-less/)).
+  The benchmark draws keys at random from a million after writing
+  about 630,000 of them, so three writes in eight make a new key at
+  first, and a new key cost about twice what an overwrite does: 62,600
+  instructions a commit against 33,000 in the process, cells entering
+  the tree eight at a time. Two things were done for a new key that
+  need not be:
+  - **Every node above the leaf was cut into nodes again, and lost its
+    index.** An overwrite keeps the nodes on its way and the index
+    lookups search them by, since their keys are what they were. A new
+    key was taken to move the places nodes end, so each node above it
+    was cut again and the next batch that came that way built its
+    index again, the root's for nearly every batch. But a new key
+    nearly always lands inside a leaf: unless it is the leaf's new last
+    key or ends a node itself, one leaf replaces the leaf and ends
+    where it did. A node whose children all end where they did is now
+    kept as it is for an overwrite, with its index. The shape is the
+    same: the same keys are cut at the same places.
+  - **The leaf rebuilt around the key grew into its size**, its keys
+    and values moved several times on the way. Its entries are counted
+    first and it is given the room at once.
+
+  Instructions a commit in the process, as macOS counts them for
+  `commit_cost` with a million keys spread among 1.6 million; a count
+  that does not move with what else the laptop is doing:
+
+  | cells enter the tree | before | after |
+  |---|---|---|
+  | 8 at a time | 62,649 | 41,244 |
+  | 64 at a time | 55,175 | 39,323 |
+  | 8 at a time, once 512 wait | 50,537 | 39,438 |
+  | 8 at a time, every write an overwrite | 32,957 | 32,900 |
+
+  In the container, a server of each build in turn for three rounds,
+  the tree thread's processor time over 200,000 writes from 64 clients
+  went from 70–80 ticks to 54–56 with the log on the container's disk
+  and from 70–71 to 55–56 with it in memory; from 8 clients, from
+  95–102 to 71–78 and from 87–91 to 68–70. **From 8 clients the writes
+  a second rose**, from 43,946–45,589 to 45,076–46,926 on the disk and
+  from 91,659–93,897 to 99,602–107,875 in memory. **From 64 clients
+  they did not move beyond what the runs differ by**: 110,132–123,839
+  and 120,120–122,624 on the disk, 135,501–147,059 and 131,579–139,082
+  in memory, where the rate was the lower one in most rounds of the
+  day. One client program fills a processor of the two there, and the
+  serving thread looks for work with part of the time the tree thread
+  leaves. `GET`s sent 16 at a time stayed where they were
+  (1,226,242–1,318,392 and 1,280,410–1,297,017). The release machines,
+  where four threads and the client share four processors, have not
+  measured it.
+
+  **Measured, not taken: resting after a few cells.** With clients that
+  wait for each reply, cells are handed over a group at a time: nothing
+  more is queued when a group has been written, and the tree thread is
+  woken for each. Having it rest 2 ms after a batch of fewer than 1,024
+  cells puts a few groups in together (`rest-trial.patch` in the same
+  folder). In the process, cells entering by the hundred instead of by
+  the group were worth 19% of a commit's instructions before this
+  change (62,649 to 50,537) and 4% after it (41,244 to 39,438): the
+  nodes near the root that a larger batch shares are the ones no
+  longer rebuilt. In the container, with the log in memory and on top
+  of this change, the rest took the whole server from 163–173 ticks to
+  145–146 for 64 clients and the rate from 127,714–135,593 to
+  140,845–143,062; for 8 clients the server used a fifth less and
+  answered fewer, 87,108–94,340 against 100,452–106,045. A change that
+  costs the row it does not gain on is not taken without knowing why.
+  **Look again** with the release machines' rates for 64 clients in
+  hand, and with the reason 8 clients slow down.
+
+  **Look again if** new keys stay well above overwrites in a profile:
+  what is left is the leaf itself, whose 33 key pointers are counted up
+  one by one and whose index is built again at the next visit. The
+  thread that serves spent two fifths of its samples asking the
+  operating system what had arrived, which it does again and again for
+  50 µs before it sleeps; that is the next largest cost on this path.
 - **No hash index of current values beside the tree** (measured, not
   taken). A table that keeps its history answers a `GET` by walking the
   prolly tree; an index of current values would answer it with one
@@ -1020,7 +1099,7 @@ checker to hold the shared secret that mints tokens.
 ## The server
 
 - **It speaks the Redis protocol (RESP2) for `GET`, `SET` (alone or with
-  `IFEQ`) and `PING`.**
+  `NX`, `XX` or `IFEQ`) and `PING`.**
   Existing clients work with it, and `valkey-benchmark` can measure it
   and Valkey with the same tool over the same loopback socket, which is
   what makes read latencies comparable.
@@ -1062,8 +1141,38 @@ checker to hold the shared secret that mints tokens.
     writers' refusals rest on: taken back, the key would hold the old
     value again and a second writer would win too. So it is written,
     with the puts answered before it, before it is answered.
-  - The other `SET` options are refused, `NX` and `XX` among
-    them, and `GET` without `IFEQ`.
+  - The other `SET` options are refused, and `GET` without `NX` or
+    `IFEQ`.
+- **`SET key value NX` writes only if the key holds nothing, and `SET
+  key value XX` only if it holds a value**, with Valkey's replies: `OK`,
+  or nil if the key was not set. A comparison with a value cannot say
+  "nobody has created this yet", because a key that holds nothing equals
+  no value; and that is the precondition an agent needs most often, to
+  claim a slot or to create a record once.
+  - **It is the same precondition as `IFEQ`, with something else
+    expected.** What a write expects of a key is a value, nothing, or
+    anything. It travels with the write and is checked where `IFEQ` is,
+    by the one thread that writes, against the key as the writes before
+    it leave it; and it waits for the disk on a plain-async table for
+    the same reason. Of the clients that create one key, one is
+    answered `OK`.
+  - **"Nothing" is what `GET` answers nil for**: a key never written, a
+    key removed, and a key whose value was erased with its subject. A
+    client that reads nil and then creates the key is not surprised.
+    The empty value is a value.
+  - **One condition per `SET`.** `NX`, `XX` and `IFEQ` exclude each
+    other, and giving two is a syntax error, as in Valkey.
+  - **`NX` takes `GET`, `XX` does not yet.** With `GET` the reply is
+    what the key held before. After an `NX` or an `IFEQ` that was made,
+    the condition itself says what that was: nothing, or the comparison
+    value. After an `XX` it is a value the client did not name, and a
+    write that was made is answered without what it replaced. Rather
+    than read it on the serving thread, where another connection's
+    write could land between the look and the write, `XX` with `GET` is
+    refused. `GET`, then `SET ... IFEQ`, says the same and is safe.
+  - **An option given twice is refused**, `NX NX` included, which
+    Valkey accepts. No client depends on it, and one rule for every
+    option is simpler to read than Valkey's two.
 - **`AUTH <token>` (or `AUTH <user> <token>`, as Redis takes a password)
   names who writes.** Started with the database's public key, the server
   checks a capability token as the MCP session does: its holder becomes
@@ -1262,6 +1371,33 @@ checker to hold the shared secret that mints tokens.
   A diff leaves out the keys the token cannot read instead of refusing,
   so an agent sees its own part of a wider change; a token that allows
   nothing at all, such as an expired one, is refused.
+- **`history` and `diff` answer a page at a time**, because an agent
+  pays for everything it reads with context: 50 rows unless the call
+  gives `limit`, 200 at most, and a page ends once it reaches about
+  64 KiB, since a count of rows bounds nothing when values are long. A
+  page says whether more remain (`more`) and what to send back as
+  `after` to go on (`next`), the names the server's `UMBRA.CELLS` uses.
+  It does not say how many remain: for a history that is a walk of all
+  of it, and for a diff a question to the token for every key, where a
+  count without the question would tell the agent how many keys it
+  cannot read have changed.
+- **`next` names commits, not a position, and allows nothing.** A
+  history goes on after the commit that made the last change shown; a
+  diff carries the two commits its first page compared and the last key
+  shown. Commits are only ever added, so neither moves under writes. An
+  offset was not taken: a change written between two pages would shift
+  every row after it. Nor is the cursor signed or remembered by the
+  session: the token is asked again on every page, and the store checks
+  that the commits a cursor names are ones the call's own arguments lead
+  back to, by walking the key's changes from the branch's newest for a
+  history, and the line of first parents from what `from` and `to` name
+  now for a diff. A cursor made up to name another branch's commits is
+  refused, so a token narrowed to one branch reads no other through it.
+  The walk makes a later page of a long history slower than the first
+  (6 to 39 ms 100,000 changes back, on a busy laptop), and a diff is
+  worked out again for each page (about 30 ms for 100,000 keys); keeping
+  either between calls would be state that must be dropped on every
+  write, and was left out until an agent is seen to need it.
 - **Reads go to the agent's own branch once it exists**, otherwise to
   `main`, unless the call names another branch.
 - **One tool writes: `commit`.** It takes the values to set, the keys to
@@ -1281,6 +1417,52 @@ checker to hold the shared secret that mints tokens.
   table is refused before the agent's branch is made. Why an agent is
   allowed this write at all is under [Tables that keep no
   history](#tables-that-keep-no-history-plain-and-plain-async).
+- **Both take `only_if`, a key and the value it must still hold.** It
+  is the MCP form of `SET ... IFEQ`: an agent reads, works, and writes
+  back only if nobody changed the key meanwhile. The store compares as
+  it applies the write, the way it does for the Redis server, and a
+  refusal adds nothing to the log.
+  - **A commit is compared with the agent's branch, where it goes**, and
+    with `main` before the agent's first commit, since `main` is what
+    the branch will start from. That first comparison is made before
+    the branch is, so a refusal leaves no empty branch behind; the
+    session is the log's only writer, so nothing changes between that
+    look and the commit.
+  - **The key compared must be one the token may read.** Whether the
+    write was made says whether the key held the value, and the refusal
+    says what it holds instead: both are reads. A key outside the
+    token, or a token that may write and not read, is refused as `get`
+    refuses it, before anything is compared, so the answer is the same
+    for a right guess and a wrong one. Showing the refusal without the
+    value was considered and left out: the yes or no alone lets values
+    be guessed one at a time.
+  - **The refusal is a sentence that starts with "nothing was
+    written"**, names the key and the branch it was read on, and gives
+    the value as `get` would. An agent reads the result as text, and
+    the first words are what it most needs to know.
+  - **A key that holds nothing matches no value**, as with `IFEQ`.
+    "Only if the key does not exist" is said another way, below.
+- **`only_if` with `"absent": true` in place of a value writes only if
+  the key holds nothing.** It is the MCP form of `SET ... NX`: claim a
+  slot, create a record once. It looks where a value would be compared
+  (the agent's branch, `main` before its first commit, a table without
+  history for a put), and is refused the same way, with what the key
+  holds.
+  - **A field of its own, not a null value.** `{"key": K, "value":
+    null}` was the other candidate. A null is what a client sends for a
+    value it failed to fill in, and read as "absent" it would turn that
+    mistake into a write that overwrites nothing but creates a key
+    nobody meant to create. So null is refused, with the form to send
+    instead, and `absent` says in a word what is asked.
+  - **`value` and `absent` exclude each other, and `absent` is only
+    ever `true`.** Both together ask for a key that holds a value and
+    holds none. `"absent": false` would have to mean "holds any value",
+    which no tool needs yet, so it is refused, not guessed at.
+  - **Whether a key exists is a read.** The token must be allowed to
+    read the key, as for a value: otherwise the yes or no of the write
+    would say which keys outside the token exist. The call is refused
+    before the key is looked at, the same whether or not it holds a
+    value.
 - **An agent reads what became of its change with `status`.** It moves
   on while a change waits, so it has to be able to come back and ask. The
   answer is for the token's branch only and the tool takes no argument,

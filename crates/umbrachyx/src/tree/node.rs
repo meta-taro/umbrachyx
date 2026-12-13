@@ -9,6 +9,10 @@ pub(super) type Entry = (Bytes, Bytes);
 /// About one entry in this many ends a node, on every level.
 const TARGET_FANOUT: u64 = 32;
 
+/// The most entries a leaf being rebuilt is given room for at once. No
+/// leaf comes near it: one entry in `TARGET_FANOUT` ends a leaf.
+const ROOM_AT_ONCE: usize = 1_024;
+
 /// A node's hash is worked out the first time it is asked for, by a diff
 /// or a merge, and kept. Most nodes a write makes are replaced by the next
 /// write before anything compares them, and are never hashed.
@@ -136,6 +140,16 @@ struct LeafBuilder {
 }
 
 impl LeafBuilder {
+    /// A builder with room for `entries` entries whose values take
+    /// `bytes` bytes, so that a leaf of them is not grown into.
+    fn with_room(entries: usize, bytes: usize) -> Self {
+        Self {
+            keys: Vec::with_capacity(entries),
+            values: Vec::with_capacity(bytes),
+            ends: Vec::with_capacity(entries),
+        }
+    }
+
     fn push(&mut self, key: Bytes, value: &[u8]) {
         self.keys.push(key);
         self.values.extend_from_slice(value);
@@ -257,8 +271,28 @@ pub(super) fn split_leaf(entries: Vec<Entry>) -> Vec<Arc<Node>> {
 /// Cuts entries, in key order, into leaves: a leaf ends after each key
 /// that ends a node. No entries make no leaf.
 pub(super) fn cut_leaves<'a>(entries: impl Iterator<Item = (Bytes, &'a [u8])>) -> Vec<Arc<Node>> {
+    cut_into_leaves(entries, LeafBuilder::default())
+}
+
+/// As [`cut_leaves`], for entries gathered already. Those of a leaf with
+/// a key or two more nearly always make one leaf again, which is given
+/// the room it needs at once instead of growing into it. More entries
+/// than any leaf holds are cut into many, and no leaf is given the room
+/// of all of them.
+pub(super) fn cut_gathered(entries: Vec<(Bytes, &[u8])>) -> Vec<Arc<Node>> {
+    if entries.len() > ROOM_AT_ONCE {
+        return cut_leaves(entries.into_iter());
+    }
+    let bytes = entries.iter().map(|(_, value)| value.len()).sum();
+    let builder = LeafBuilder::with_room(entries.len(), bytes);
+    cut_into_leaves(entries.into_iter(), builder)
+}
+
+fn cut_into_leaves<'a>(
+    entries: impl Iterator<Item = (Bytes, &'a [u8])>,
+    mut builder: LeafBuilder,
+) -> Vec<Arc<Node>> {
     let mut leaves = Vec::new();
-    let mut builder = LeafBuilder::default();
     for (key, value) in entries {
         let is_end = ends_node(&key, 0);
         builder.push(key, value);
