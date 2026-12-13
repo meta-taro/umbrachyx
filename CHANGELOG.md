@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **A write that makes a new key costs the tree less.** The nodes
+  above the leaf a new key lands in are no longer cut again, nor their
+  index rebuilt, when they end where they did, which is nearly always;
+  and the leaf rebuilt around the key is given its room at once. A
+  commit of one key, three in eight of them new, takes 29 to 34% fewer
+  instructions in the process (62,649 to 41,244 with cells entering the
+  tree 8 at a time); overwrites cost what they did. In a Linux
+  container with 2 processors the tree thread used 20 to 30% less
+  processor time for `SET`s from 8 and 64 clients that wait for each
+  reply. From 8 clients the `SET`s a second went from 43,946–45,589 to
+  45,076–46,926; from 64 they did not move beyond what the runs differ
+  by, 110,132–123,839 and 120,120–122,624
+  (`bench/results/2026-12-11-a-new-key-costs-the-tree-less/`).
+  Not measured on the release machines yet. The tree's shape and
+  hashes are unchanged.
 - **The MCP `history` and `diff` tools answer a page at a time.** An
   agent holds everything it reads as context, and both tools answered
   with every change at once. An answer is now 50 rows unless the call

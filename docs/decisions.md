@@ -935,6 +935,85 @@ checker to hold the shared secret that mints tokens.
   fill four processors. **Look again if** the writing thread is made
   cheap enough that cells pile up beside the tree, or its bound of
   about a million waiting cells is reached.
+- **A new key costs the tree less** (2026-12-11; measured, taken). Under
+  64 clients that each wait for their reply, the tree thread spends
+  more processor time than any other thread of the server: 42% of the
+  server's samples in a Linux container with 2 processors, against 39%
+  for the thread that serves and 19% for the one that writes
+  ([`bench/results/2026-12-11-a-new-key-costs-the-tree-less/`](../bench/results/2026-12-11-a-new-key-costs-the-tree-less/)).
+  The benchmark draws keys at random from a million after writing
+  about 630,000 of them, so three writes in eight make a new key at
+  first, and a new key cost about twice what an overwrite does: 62,600
+  instructions a commit against 33,000 in the process, cells entering
+  the tree eight at a time. Two things were done for a new key that
+  need not be:
+  - **Every node above the leaf was cut into nodes again, and lost its
+    index.** An overwrite keeps the nodes on its way and the index
+    lookups search them by, since their keys are what they were. A new
+    key was taken to move the places nodes end, so each node above it
+    was cut again and the next batch that came that way built its
+    index again, the root's for nearly every batch. But a new key
+    nearly always lands inside a leaf: unless it is the leaf's new last
+    key or ends a node itself, one leaf replaces the leaf and ends
+    where it did. A node whose children all end where they did is now
+    kept as it is for an overwrite, with its index. The shape is the
+    same: the same keys are cut at the same places.
+  - **The leaf rebuilt around the key grew into its size**, its keys
+    and values moved several times on the way. Its entries are counted
+    first and it is given the room at once.
+
+  Instructions a commit in the process, as macOS counts them for
+  `commit_cost` with a million keys spread among 1.6 million; a count
+  that does not move with what else the laptop is doing:
+
+  | cells enter the tree | before | after |
+  |---|---|---|
+  | 8 at a time | 62,649 | 41,244 |
+  | 64 at a time | 55,175 | 39,323 |
+  | 8 at a time, once 512 wait | 50,537 | 39,438 |
+  | 8 at a time, every write an overwrite | 32,957 | 32,900 |
+
+  In the container, a server of each build in turn for three rounds,
+  the tree thread's processor time over 200,000 writes from 64 clients
+  went from 70–80 ticks to 54–56 with the log on the container's disk
+  and from 70–71 to 55–56 with it in memory; from 8 clients, from
+  95–102 to 71–78 and from 87–91 to 68–70. **From 8 clients the writes
+  a second rose**, from 43,946–45,589 to 45,076–46,926 on the disk and
+  from 91,659–93,897 to 99,602–107,875 in memory. **From 64 clients
+  they did not move beyond what the runs differ by**: 110,132–123,839
+  and 120,120–122,624 on the disk, 135,501–147,059 and 131,579–139,082
+  in memory, where the rate was the lower one in most rounds of the
+  day. One client program fills a processor of the two there, and the
+  serving thread looks for work with part of the time the tree thread
+  leaves. `GET`s sent 16 at a time stayed where they were
+  (1,226,242–1,318,392 and 1,280,410–1,297,017). The release machines,
+  where four threads and the client share four processors, have not
+  measured it.
+
+  **Measured, not taken: resting after a few cells.** With clients that
+  wait for each reply, cells are handed over a group at a time: nothing
+  more is queued when a group has been written, and the tree thread is
+  woken for each. Having it rest 2 ms after a batch of fewer than 1,024
+  cells puts a few groups in together (`rest-trial.patch` in the same
+  folder). In the process, cells entering by the hundred instead of by
+  the group were worth 19% of a commit's instructions before this
+  change (62,649 to 50,537) and 4% after it (41,244 to 39,438): the
+  nodes near the root that a larger batch shares are the ones no
+  longer rebuilt. In the container, with the log in memory and on top
+  of this change, the rest took the whole server from 163–173 ticks to
+  145–146 for 64 clients and the rate from 127,714–135,593 to
+  140,845–143,062; for 8 clients the server used a fifth less and
+  answered fewer, 87,108–94,340 against 100,452–106,045. A change that
+  costs the row it does not gain on is not taken without knowing why.
+  **Look again** with the release machines' rates for 64 clients in
+  hand, and with the reason 8 clients slow down.
+
+  **Look again if** new keys stay well above overwrites in a profile:
+  what is left is the leaf itself, whose 33 key pointers are counted up
+  one by one and whose index is built again at the next visit. The
+  thread that serves spent two fifths of its samples asking the
+  operating system what had arrived, which it does again and again for
+  50 µs before it sleeps; that is the next largest cost on this path.
 - **No hash index of current values beside the tree** (measured, not
   taken). A table that keeps its history answers a `GET` by walking the
   prolly tree; an index of current values would answer it with one
