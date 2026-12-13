@@ -454,17 +454,46 @@ a prototype).
   issuer's own fact names with wider values and is still refused. Asking to
   narrow to something wider adds a check that the original scope still
   fails.
-- **Refusals carry one of four reasons:** invalid (not signed by this
-  root, or damaged), expired, a write to `main`, or out of scope. Expiry is
+- **Refusals carry one of six reasons:** invalid (not signed by this
+  root, or damaged), expired, a write to `main`, out of scope, too costly
+  (see the next point), or a check that did not finish. Expiry is
   reported before scope, since renewing is the first thing to do. The caller
   is not told which fact failed, so a refusal does not reveal what the token
-  would have allowed.
-- **Evaluation has explicit limits.** Biscuit's defaults allow 1 ms of
-  evaluation, which ordinary tokens exceeded on a loaded machine: in a test
-  run with the CPU saturated, 6 of 200 runs refused a valid request. The
-  time limit is now 50 ms, only to stop tokens built to be expensive; the
-  limits on facts and iterations, which do not depend on the machine, stay
-  at biscuit's defaults. A request that reaches a limit is refused.
+  would have allowed. The last two were reported as invalid until a busy
+  machine showed why they must not be: a holder told that a good token is
+  not valid goes looking for a fault that is not there.
+- **What a token may cost is counted when it is read, and time is not
+  limited.** Biscuit's defaults allow 1 ms of evaluation, which ordinary
+  tokens exceeded on a loaded machine: in a test run with the CPU
+  saturated, 6 of 200 runs refused a valid request. The limit was raised
+  to 50 ms, and that was still the machine being measured and not the
+  token. A check takes about 20 µs, but on a laptop with ten processors
+  and 40 threads that never rest, a thread was kept waiting for more than
+  50 ms about once in 25,000 checks (2 of 53,399, and 16 of 14,930 with
+  200 threads), and each wait refused a valid token as not valid. With no
+  limit on time the same load refused none of 155,998 and of 31,894,
+  though 7 and 107 of those checks waited longer than 50 ms.
+  The time limit did not do what it was kept for either. A holder can
+  append a block with biscuit's own tools, and a check that names several
+  facts is tried against every combination of them. Biscuit looks at its
+  limits between rounds of rules and between checks, not inside one, so a
+  token of 1.2 kB with 30 facts and a check joining five of them held a
+  thread for 13.8 s and was refused only afterwards.
+  So the bound is on the token's shape. When a token is read, each fact
+  it carries counts one, and each rule and each check counts the
+  combinations of facts it could be tried against, taking every fact of a
+  name to match wherever the name is written, for as many rounds as the
+  rules could run. A token that counts more than 10,000 is refused as too
+  costly before any of it is evaluated. A token as `umbrachyx` issues and
+  narrows it counts under 20 plus one for each column. A token near the
+  bound took 1.2 to 1.3 ms to check. The count is the same on every
+  machine, and it is over the real cost, never under: a cheap token that
+  writes the same fact name many times in one check can be refused.
+  The limits on facts and iterations stay at biscuit's defaults, and a
+  token that reaches one is too costly. Biscuit has no way to leave the
+  time limit out, so it is set to a day; should it ever be reached, the
+  answer is that the check did not finish and may be sent again, which
+  says nothing about the token.
 - **Keys are strings for now.** Biscuit can test a string for a prefix but
   not a byte string; the database's keys are bytes, so they will need an
   encoding, such as hex, that keeps prefixes.
@@ -1150,7 +1179,9 @@ checker to hold the shared secret that mints tokens.
   the author of the connection's writes, and every `SET` is checked
   against the token's branch, keys, columns, purpose and expiry before it
   is sent (`NOPERM` otherwise). A bad token is `WRONGPASS` and leaves the
-  connection as it was. A connection without `AUTH` writes as
+  connection as it was; one refused as too costly is told so after
+  `WRONGPASS`. A check that did not finish is `TRYAGAIN`, since `NOPERM`
+  tells a client the same request will be refused again. A connection without `AUTH` writes as
   `unauthenticated`; `serve --require-auth` refuses its writes
   (`NOAUTH`), and reads stay open either way.
 - **It listens only on 127.0.0.1 unless told otherwise**, because reads
@@ -1336,7 +1367,7 @@ checker to hold the shared secret that mints tokens.
 - **The column is the last part of a key**, as in `player/42/gems`, since
   tokens name columns and the store holds keys.
 - **Refusals are tool results, not protocol errors**, so the agent reads
-  the reason: `refused:` followed by one of the four reasons a token gives.
+  the reason: `refused:` followed by one of the six reasons a token gives.
   A diff leaves out the keys the token cannot read instead of refusing,
   so an agent sees its own part of a wider change; a token that allows
   nothing at all, such as an expired one, is refused.

@@ -572,3 +572,139 @@ fn a_token_another_root_signed_does_not_verify() {
 
     assert_eq!(refused.err(), Some(Denied::Invalid));
 }
+
+/// `token` with a block of `code` appended, as its holder could with
+/// biscuit's own tools.
+fn with_block(root: &KeyPair, token: &[u8], code: &str) -> Vec<u8> {
+    let block = BlockBuilder::new().code(code).expect("parses");
+    Biscuit::from(token, root.public())
+        .expect("verifies")
+        .append(block)
+        .expect("appends")
+        .to_vec()
+        .expect("serializes")
+}
+
+/// `count` facts `n(0)`, `n(1)`, … and a body that joins `width` of them:
+/// `count` to the power of `width` combinations.
+fn wide_join(count: usize, width: usize) -> (String, String) {
+    let facts: String = (0..count).map(|i| format!("n({i});\n")).collect();
+    let body: Vec<String> = (0..width).map(|i| format!("n($v{i})")).collect();
+    (facts, body.join(", "))
+}
+
+/// A holder can append a check that joins a few facts many ways: 30 facts
+/// five at a time is 24 million combinations, which held a thread for
+/// seconds. Such a token is refused when it is read, before anything in
+/// it is evaluated, and the refusal does not call it invalid.
+#[test]
+fn a_token_whose_check_joins_too_many_facts_is_refused_before_it_is_evaluated() {
+    let root = KeyPair::new();
+    let (facts, body) = wide_join(30, 5);
+    let costly = with_block(
+        &root,
+        &issue(&root, &grant()),
+        &format!("{facts}check if {body}, $v0 + $v1 < 0;"),
+    );
+    let key = slot(1);
+
+    let read = capability::Verified::new(&costly, root.public());
+
+    assert_eq!(read.err(), Some(Denied::TooCostly));
+    assert_eq!(
+        capability::authorize(
+            &costly,
+            root.public(),
+            &request(Operation::Read, &key, "count")
+        ),
+        Err(Denied::TooCostly)
+    );
+    assert_eq!(
+        capability::holder(&costly, root.public()),
+        Err(Denied::TooCostly)
+    );
+}
+
+#[test]
+fn a_token_whose_rules_derive_too_much_is_refused_before_it_is_evaluated() {
+    let root = KeyPair::new();
+    let token = issue(&root, &grant());
+    let (facts, body) = wide_join(30, 5);
+    let wide = with_block(&root, &token, &format!("{facts}m($v0) <- {body};"));
+    // Each round derives from the last, so what it costs depends on how
+    // many rounds the facts last.
+    let recursive = with_block(
+        &root,
+        &token,
+        &format!(
+            "{facts}path($a, $b) <- n($a), n($b);\npath($a, $c) <- path($a, $b), path($b, $c);"
+        ),
+    );
+
+    for costly in [wide, recursive] {
+        assert_eq!(
+            capability::Verified::new(&costly, root.public()).err(),
+            Some(Denied::TooCostly)
+        );
+    }
+}
+
+#[test]
+fn a_token_that_carries_too_many_facts_is_refused() {
+    let root = KeyPair::new();
+    let (facts, _) = wide_join(20_000, 0);
+    let costly = with_block(&root, &issue(&root, &grant()), &facts);
+
+    let read = capability::Verified::new(&costly, root.public());
+
+    assert_eq!(read.err(), Some(Denied::TooCostly));
+}
+
+/// What a holder appends is not refused for being unfamiliar: facts, a
+/// rule and a check over them are evaluated as before when they are cheap.
+#[test]
+fn a_holders_own_cheap_facts_and_rules_are_still_evaluated() {
+    let root = KeyPair::new();
+    let (first, third) = (slot(1), slot(3));
+    let own = with_block(
+        &root,
+        &issue(&root, &grant()),
+        &format!(
+            "mine(\"{first}\");\nmine(\"{}\");\nasked($k) <- key($k), mine($k);\ncheck if asked($k);",
+            slot(2)
+        ),
+    );
+
+    let verified = capability::Verified::new(&own, root.public()).expect("is read");
+
+    assert_eq!(
+        verified.authorize(&request(Operation::Read, &first, "count")),
+        Ok(())
+    );
+    assert_eq!(
+        verified.authorize(&request(Operation::Read, &third, "count")),
+        Err(Denied::OutOfScope)
+    );
+}
+
+/// Neither a token that costs too much nor a check that did not finish is
+/// described as a token that is not valid.
+#[test]
+fn each_refusal_says_something_different() {
+    let said: Vec<String> = [
+        Denied::Invalid,
+        Denied::Expired,
+        Denied::MainBranch,
+        Denied::OutOfScope,
+        Denied::TooCostly,
+        Denied::Unfinished,
+    ]
+    .iter()
+    .map(ToString::to_string)
+    .collect();
+
+    for (n, text) in said.iter().enumerate() {
+        assert!(!said[..n].contains(text), "{text}");
+    }
+    assert!(said[5].contains("again"), "{}", said[5]);
+}

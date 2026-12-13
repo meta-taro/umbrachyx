@@ -19,13 +19,14 @@ use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
 use biscuit_auth::builder::{Term, date, fact, string};
-use biscuit_auth::error::{FailedCheck, Logic, Token};
+use biscuit_auth::error::{FailedCheck, Logic, RunLimit, Token};
 use biscuit_auth::{
     AuthorizerBuilder, AuthorizerLimits, Biscuit, BiscuitBuilder, BlockBuilder, KeyPair, PublicKey,
     UnverifiedBiscuit,
 };
 
 mod scope;
+mod work;
 
 /// The branch that holds live data, which tokens never write to.
 pub use crate::store::MAIN_BRANCH;
@@ -112,6 +113,13 @@ pub enum Denied {
     MainBranch,
     /// The operation, key, column or purpose is outside the token.
     OutOfScope,
+    /// The token's signatures are good, but what its holder appended asks
+    /// for more work than one check may take. Sending it again changes
+    /// nothing.
+    TooCostly,
+    /// The check was stopped before it was decided. This says nothing
+    /// about the token: the same request may be sent again.
+    Unfinished,
 }
 
 impl fmt::Display for Denied {
@@ -121,6 +129,8 @@ impl fmt::Display for Denied {
             Self::Expired => "the token has expired",
             Self::MainBranch => "writes must go to a branch, not main",
             Self::OutOfScope => "the request is outside what the token allows",
+            Self::TooCostly => "the token asks for more work than one check may take",
+            Self::Unfinished => "the check did not finish in time; send the request again",
         })
     }
 }
@@ -162,15 +172,36 @@ impl From<Token> for TokenError {
 }
 
 /// Limits on evaluating one request. The fact and iteration limits are
-/// biscuit's defaults and do not depend on the machine. The time limit only
-/// stops a token built to be expensive: biscuit's default of 1 ms is
-/// exceeded by ordinary tokens on a loaded machine, which refused valid
-/// requests at random.
+/// biscuit's defaults and do not depend on the machine.
+///
+/// There is in effect no limit on time. Biscuit measures it on the wall
+/// clock, so it measures the machine and not the token: an ordinary check
+/// takes about 20 µs, yet on a laptop with four runnable threads for each
+/// processor a thread was kept waiting for more than 50 ms, the limit
+/// until then, about once in 25,000 checks, and each such wait refused a
+/// valid token. Nor did the limit stop a token built to be expensive,
+/// since biscuit looks at the clock only between steps. What a token may
+/// cost is bounded when it is read instead, by counting (see `work`).
 const LIMITS: AuthorizerLimits = AuthorizerLimits {
     max_facts: 1_000,
     max_iterations: 100,
-    max_time: Duration::from_millis(50),
+    max_time: NO_TIME_LIMIT,
 };
+
+/// Biscuit has no way to leave the time limit out, and adds it to the
+/// time a check starts, so it has to be a time that can be added.
+const NO_TIME_LIMIT: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The facts a request states, one of each. [`Verified::authorize`] adds
+/// exactly these, and the bound on a token's work counts them.
+const STATED_FACTS: [&str; 6] = [
+    "operation",
+    "branch",
+    "key",
+    "column",
+    "declared_purpose",
+    "time",
+];
 
 /// Every check on the time names this fact and every check on the branch
 /// names the other, which is how the reason for a refusal is told apart.
@@ -301,11 +332,12 @@ const POLICY: &str = r#"
 pub struct Verified(Biscuit);
 
 impl Verified {
-    /// Refuses a token not signed by `root`, or damaged.
+    /// Refuses a token not signed by `root`, or damaged, and one whose
+    /// holder appended more work than a check may take.
     pub fn new(token: &[u8], root: PublicKey) -> Result<Self, Denied> {
-        Biscuit::from(token, root)
-            .map(Self)
-            .map_err(|_| Denied::Invalid)
+        let token = Biscuit::from(token, root).map_err(|_| Denied::Invalid)?;
+        work::bounded(&token)?;
+        Ok(Self(token))
     }
 
     /// Who holds the token and where its writes go. It does not decide any
@@ -322,10 +354,10 @@ impl Verified {
             .query_exactly_one(
                 "holder($s, $b, $p, $k) <- subject($s), write_branch($b), purpose($p), key_prefix($k)",
             )
-            .map_err(|_| Denied::Invalid)?;
+            .map_err(|error| undecided(&error))?;
         let columns: Vec<(String,)> = authorizer
             .query("column($c) <- column_allowed($c)")
-            .map_err(|_| Denied::Invalid)?;
+            .map_err(|error| undecided(&error))?;
         let mut columns: Vec<String> = columns.into_iter().map(|(column,)| column).collect();
         columns.sort();
         Ok(Holder {
@@ -340,6 +372,14 @@ impl Verified {
     /// Decides one request. Runs at the database's boundary, before the
     /// request reaches the log or the tree.
     pub fn authorize(&self, request: &Request<'_>) -> Result<(), Denied> {
+        self.authorize_within(request, LIMITS)
+    }
+
+    fn authorize_within(
+        &self,
+        request: &Request<'_>,
+        limits: AuthorizerLimits,
+    ) -> Result<(), Denied> {
         // The policy is evaluated over the authorizer's facts and the first
         // block's only, so facts a holder appends cannot satisfy it.
         let stated = [
@@ -350,9 +390,10 @@ impl Verified {
             ("declared_purpose", string(request.purpose)),
             ("time", date(&request.now)),
         ];
+        debug_assert!(stated.iter().all(|(name, _)| STATED_FACTS.contains(name)));
         let mut authorizer = stated
             .into_iter()
-            .try_fold(policy()?, |builder, (name, term)| {
+            .try_fold(policy()?.set_limits(limits), |builder, (name, term)| {
                 builder.fact(fact(name, &[term]))
             })
             .and_then(|builder| builder.build(&self.0))
@@ -362,11 +403,21 @@ impl Verified {
             Err(Token::FailedLogic(
                 Logic::Unauthorized { checks, .. } | Logic::NoMatchingPolicy { checks },
             )) => Err(reason(&checks)),
-            // Anything else, such as reaching the evaluation limits, is
-            // refused as invalid: a request is allowed only by a policy
-            // that matched.
-            Err(_) => Err(Denied::Invalid),
+            // Anything else is refused too: a request is allowed only by
+            // a policy that matched.
+            Err(error) => Err(undecided(&error)),
         }
+    }
+}
+
+/// Why biscuit gave no decision. Reaching a limit is not the token being
+/// invalid, and is not reported as that: out of time says nothing about
+/// the token, and too many facts or rounds is the token's own cost.
+fn undecided(error: &Token) -> Denied {
+    match error {
+        Token::RunLimit(RunLimit::Timeout) => Denied::Unfinished,
+        Token::RunLimit(RunLimit::TooManyFacts | RunLimit::TooManyIterations) => Denied::TooCostly,
+        _ => Denied::Invalid,
     }
 }
 
@@ -383,7 +434,6 @@ fn policy() -> Result<AuthorizerBuilder, Denied> {
                     params([("main", MAIN_BRANCH.into())]),
                     HashMap::new(),
                 )
-                .map(|builder| builder.set_limits(LIMITS))
                 .ok()
         })
         .clone()
@@ -426,4 +476,83 @@ fn params<const N: usize>(pairs: [(&str, Term); N]) -> HashMap<String, Term> {
         .into_iter()
         .map(|(name, term)| (name.to_owned(), term))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BRANCH: &str = "agent/restock";
+    const PURPOSE: &str = "restock event";
+
+    /// A fixed instant, so expiry does not depend on when the test runs.
+    fn now() -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000)
+    }
+
+    fn token(root: &KeyPair) -> Vec<u8> {
+        let grant = Grant {
+            operations: &[Operation::Read],
+            key_prefix: "player/",
+            columns: &["count"],
+            purpose: PURPOSE,
+            expires: now() + Duration::from_secs(3_600),
+            subject: "agent:restock",
+            branch: BRANCH,
+        };
+        issue(root, &grant).expect("issues")
+    }
+
+    fn read() -> Request<'static> {
+        Request {
+            operation: Operation::Read,
+            branch: BRANCH,
+            key: "player/1/count",
+            column: "count",
+            purpose: PURPOSE,
+            now: now(),
+        }
+    }
+
+    /// With no time at all the clock has always run out, which is what a
+    /// thread kept waiting sees. The token is the one that is allowed in
+    /// the line before.
+    #[test]
+    fn a_check_that_ran_out_of_time_is_not_called_an_invalid_token() {
+        let root = KeyPair::new();
+        let verified = Verified::new(&token(&root), root.public()).expect("verifies");
+        let no_time = AuthorizerLimits {
+            max_time: Duration::ZERO,
+            ..LIMITS
+        };
+
+        assert_eq!(verified.authorize(&read()), Ok(()));
+        assert_eq!(
+            verified.authorize_within(&read(), no_time),
+            Err(Denied::Unfinished)
+        );
+    }
+
+    #[test]
+    fn a_token_that_reaches_the_limit_on_rounds_is_too_costly_not_invalid() {
+        let root = KeyPair::new();
+        let block = BlockBuilder::new()
+            .code("asked($k) <- key($k);")
+            .expect("parses");
+        let with_rule = Biscuit::from(token(&root), root.public())
+            .and_then(|token| token.append(block))
+            .and_then(|token| token.to_vec())
+            .expect("appends");
+        let verified = Verified::new(&with_rule, root.public()).expect("verifies");
+        let one_round = AuthorizerLimits {
+            max_iterations: 1,
+            ..LIMITS
+        };
+
+        assert_eq!(verified.authorize(&read()), Ok(()));
+        assert_eq!(
+            verified.authorize_within(&read(), one_round),
+            Err(Denied::TooCostly)
+        );
+    }
 }

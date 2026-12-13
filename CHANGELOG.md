@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- **A busy machine no longer refuses a valid token, and a token built to
+  be expensive is refused before it is evaluated.** Checking a token had
+  50 ms on the wall clock, and running out was reported as `the token is
+  not valid`. A check takes about 20 µs, but with four busy threads for
+  each processor a thread was kept waiting longer than that about once in
+  25,000 checks, and each time a valid token was refused. Time is no
+  longer limited. What a token may cost is counted from what it carries
+  when it is read: its facts, and the combinations of facts its rules and
+  checks could be tried against. A token over the bound is refused as
+  `the token asks for more work than one check may take`, at `AUTH`
+  (after `WRONGPASS`) and when an MCP session starts. Until now such a
+  token was evaluated first: 1.2 kB with a check joining 30 facts five at
+  a time held a thread for 13.8 s whatever the time limit, since biscuit
+  looks at the clock only between steps. Tokens as `umbrachyx` issues and
+  narrows them are far under the bound, and the token format is
+  unchanged. A check that gives no answer for lack of time, which should
+  not happen now, says `the check did not finish in time; send the
+  request again`, and is `TRYAGAIN` over the Redis protocol, not `NOPERM`.
 - **A write that makes a new key costs the tree less.** The nodes
   above the leaf a new key lands in are no longer cut again, nor their
   index rebuilt, when they end where they did, which is nearly always;

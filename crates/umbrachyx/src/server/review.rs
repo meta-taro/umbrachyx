@@ -23,8 +23,8 @@ use biscuit_auth::PublicKey;
 
 use super::MAX_PAGE;
 use super::resp::Reply;
-use super::session::Session;
-use crate::capability::{Denied, Operation, Request};
+use super::session::{Session, no_permission};
+use crate::capability::{Operation, Request};
 use crate::store::{
     Approved, CommitId, Decided, MAIN_BRANCH, PendingChange, Provenance, StoreError, Writer, hex,
 };
@@ -285,8 +285,4 @@ fn store_error(error: &StoreError) -> Reply {
         }
         _ => Reply::Error(format!("ERR {error}")),
     }
-}
-
-fn no_permission(denied: Denied) -> Reply {
-    Reply::Error(format!("NOPERM {denied}"))
 }

@@ -43,14 +43,14 @@ impl Session {
         };
         let verified = match Verified::new(&token, root) {
             Ok(verified) => verified,
-            Err(_) => return wrong_pass(),
+            Err(denied) => return not_taken(denied),
         };
         match verified.holder() {
             Ok(holder) => {
                 self.token = Some((verified, holder));
                 Reply::Simple("OK")
             }
-            Err(_) => wrong_pass(),
+            Err(denied) => not_taken(denied),
         }
     }
 
@@ -107,6 +107,48 @@ fn wrong_pass() -> Reply {
     Reply::Error("WRONGPASS the token is not valid for this database".to_owned())
 }
 
-fn no_permission(denied: Denied) -> Reply {
-    Reply::Error(format!("NOPERM {denied}"))
+/// Why `AUTH` did not take a token. A token that is not this database's
+/// is answered as before; one refused for another reason is told which.
+fn not_taken(denied: Denied) -> Reply {
+    match denied {
+        Denied::Invalid => wrong_pass(),
+        Denied::Unfinished => try_again(denied),
+        _ => Reply::Error(format!("WRONGPASS {denied}")),
+    }
+}
+
+/// A request the token did not allow. A check that did not finish is not
+/// that: `NOPERM` tells a client the same request will be refused again.
+pub(super) fn no_permission(denied: Denied) -> Reply {
+    match denied {
+        Denied::Unfinished => try_again(denied),
+        _ => Reply::Error(format!("NOPERM {denied}")),
+    }
+}
+
+fn try_again(denied: Denied) -> Reply {
+    Reply::Error(format!("TRYAGAIN {denied}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn said(reply: Reply) -> String {
+        match reply {
+            Reply::Error(text) => text,
+            _ => panic!("not an error"),
+        }
+    }
+
+    #[test]
+    fn a_check_that_did_not_finish_is_answered_as_try_again_not_as_no_permission() {
+        let unfinished = said(no_permission(Denied::Unfinished));
+        let at_auth = said(not_taken(Denied::Unfinished));
+        let out_of_scope = said(no_permission(Denied::OutOfScope));
+
+        assert_eq!(unfinished, format!("TRYAGAIN {}", Denied::Unfinished));
+        assert_eq!(at_auth, unfinished);
+        assert!(out_of_scope.starts_with("NOPERM "), "{out_of_scope}");
+    }
 }

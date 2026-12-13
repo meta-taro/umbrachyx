@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, SystemTime};
 
-use biscuit_auth::KeyPair;
-use umbrachyx::capability::{self, Grant, Operation};
+use biscuit_auth::{Biscuit, BlockBuilder, KeyPair};
+use umbrachyx::capability::{self, Denied, Grant, Operation};
 use umbrachyx::log::FileStorage;
 use umbrachyx::server::Server;
 use umbrachyx::store::{Committer, MAIN_BRANCH, Store, SystemClock};
@@ -136,6 +136,35 @@ fn a_token_from_another_root_is_refused_and_the_connection_stays_unauthenticated
     assert!(refused.starts_with("-WRONGPASS "), "{refused}");
     assert_eq!(ask(&mut client, &["SET", "player/7/gems", "30"]), "+OK");
 
+    let store = committer.stop();
+    assert_eq!(store.log(BRANCH)[0].provenance.who, "unauthenticated");
+}
+
+/// A token its holder made expensive to evaluate is refused at `AUTH`,
+/// with a reason that is not "not valid": its signatures are good.
+#[test]
+fn a_token_built_to_be_expensive_is_refused_at_auth_and_says_why() {
+    let dir = TempDir::new("costly");
+    let root = KeyPair::new();
+    let (committer, mut client) = start(&dir, |server| server.public_key(root.public()));
+    let facts: String = (0..30).map(|i| format!("n({i});\n")).collect();
+    let block = BlockBuilder::new()
+        .code(format!(
+            "{facts}check if n($a), n($b), n($c), n($d), n($e), $a + $b < 0;"
+        ))
+        .expect("parses");
+    let issued = capability::from_text(&agent_token(&root)).expect("is a token");
+    let costly = Biscuit::from(&issued, root.public())
+        .expect("verifies")
+        .append(block)
+        .expect("appends")
+        .to_base64()
+        .expect("is text");
+
+    let refused = ask(&mut client, &["AUTH", &costly]);
+
+    assert_eq!(refused, format!("-WRONGPASS {}", Denied::TooCostly));
+    assert_eq!(ask(&mut client, &["SET", "player/7/gems", "30"]), "+OK");
     let store = committer.stop();
     assert_eq!(store.log(BRANCH)[0].provenance.who, "unauthenticated");
 }
