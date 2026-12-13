@@ -27,8 +27,9 @@
   makes the write only if `K` still holds `V`: on the agent's branch for
   a commit (on `main` before its first commit, which is what the branch
   starts from), and in a table that keeps no history for a put. A key
-  that holds nothing matches no value, so this cannot ask for "only if
-  the key does not exist" yet. A refusal writes nothing, not the branch
+  that holds nothing matches no value; `"only_if": {"key": K, "absent":
+  true}` is how to ask for "only if the key does not exist" (below). A
+  refusal writes nothing, not the branch
   either, and says so, with the key and what it holds now, which is the
   value to try again from. The token must be allowed to read the key,
   as for `get`: otherwise the call is refused before anything is
@@ -69,10 +70,43 @@
   clients that read one value and each write another, exactly one is
   answered `OK`. It works on every kind of table; on a plain-async
   table such a `SET` is answered only once it is on disk, unlike the
-  others there. Other `SET` options (`NX`, `XX`, `EX`, `GET`
-  alone) are still refused. In the library, `Writer::send_if` and
+  others there. Other `SET` options (`EX`, `GET` alone) are still
+  refused. In the library, `Writer::send_if` and
   `Writer::put_if` do the same for a commit and for puts. Its speed has
   not been measured.
+- **A write can say the key must not exist yet, or must exist: `SET key
+  value NX` and `SET key value XX`, as Valkey takes them.** Until now a
+  precondition could only name a value, and a key that holds nothing
+  equals no value, so "create this only if nobody has" could not be
+  said: claiming a slot, or creating a record once. With `NX` the key
+  is set only if it holds nothing; with `XX` only if it holds a value.
+  The reply is `OK`, or nil if the key was not set. `NX` with `GET`
+  replies what the key held before instead: nil says the key was set,
+  and a value is what was in the way. The key is looked at by the
+  thread that applies writes, in order with every other write, so of
+  the clients that create one key, exactly one is answered `OK`; on a
+  plain-async table the answer waits for the disk, as with `IFEQ`.
+  `NX`, `XX` and `IFEQ` exclude each other (a syntax error, as in
+  Valkey). A key that was removed, or whose value was erased with its
+  subject, holds nothing. `XX` with `GET` is refused with the other
+  options not taken: the reply would be the value replaced, which a
+  write that was made does not carry back yet. In the library,
+  `Expected` now says what the key holds with `Holds::Value`,
+  `Holds::Nothing` or `Holds::Anything` in place of a `value` field.
+  Its speed has not been measured.
+- **An agent can create a key only if nobody has: `"only_if": {"key": K,
+  "absent": true}` on the MCP tools `commit` and `put`.** The write is
+  made only if `K` holds nothing where `only_if` looks: the agent's
+  branch for a commit (`main` before its first commit), a table that
+  keeps no history for a put. If it holds a value, nothing is written
+  and the result says `nothing was written: "K" holds "V" on <branch>,
+  where only_if expected it to hold nothing. Read it again and retry
+  from what it holds.` `value` and `absent` cannot be given together,
+  `absent` can only be `true`, and a `null` value is refused with what
+  to send instead, not read as absent. Whether a key holds anything is
+  a read: the token must be allowed to read the key, as for `get`, and
+  is refused the same way whether or not the key holds a value. In the
+  tool schema, `only_if` now requires only `key`.
 - **Writes with history sent many at a time cost the writing thread
   less.** The thread that applies commits no longer works out a key's
   fingerprint for every value it seals, hashes a commit's name in one

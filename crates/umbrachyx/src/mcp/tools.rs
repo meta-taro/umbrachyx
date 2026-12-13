@@ -114,9 +114,10 @@ pub(super) fn list() -> Value {
                     "why": {"type": "string", "description": "The reason, kept with the commit"},
                     "only_if": only_if::schema(
                         "Commit only if this key still holds this value on the agent's branch \
-                         (on main before the first commit). Otherwise nothing is written and \
-                         the result says what the key holds. A key that holds nothing matches \
-                         no value.",
+                         (on main before the first commit), or, with absent, only if it holds \
+                         nothing there: create it only if nobody has. Otherwise nothing is \
+                         written and the result says what the key holds. A key that holds \
+                         nothing matches no value.",
                     ),
                 },
                 "required": ["why"],
@@ -142,8 +143,9 @@ pub(super) fn list() -> Value {
                     "remove": {"type": "array", "items": {"type": "string"}},
                     "only_if": only_if::schema(
                         "Write only if this key, of a table that keeps no history, still holds \
-                         this value. Otherwise nothing is written and the result says what the \
-                         key holds. A key that holds nothing matches no value.",
+                         this value, or, with absent, only if it holds nothing: create it only \
+                         if nobody has. Otherwise nothing is written and the result says what \
+                         the key holds. A key that holds nothing matches no value.",
                     ),
                 },
                 "additionalProperties": false,
@@ -484,11 +486,11 @@ fn commit<S: Storage, C: Clock>(session: &mut Session<S, C>, arguments: &Value) 
         approved_by: None,
     };
     let store = &mut session.store;
-    let id = match expected {
+    let id = match expected.clone() {
         None => store.commit(&branch, edits, provenance),
         Some(expected) => store.commit_if(&branch, edits, provenance, expected),
     }
-    .map_err(|error| only_if::explained(store, Some(&branch), &error))?;
+    .map_err(|error| only_if::explained(store, Some(&branch), expected.as_ref(), &error))?;
     Ok(json!({"branch": branch, "commit": short(&id)}))
 }
 
@@ -522,11 +524,11 @@ fn put<S: Storage, C: Clock>(session: &mut Session<S, C>, arguments: &Value) -> 
     }
     let written = edits.len();
     let store = &mut session.store;
-    match expected {
+    match expected.clone() {
         None => store.put(edits),
         Some(expected) => store.put_if(edits, expected),
     }
-    .map_err(|error| only_if::explained(store, None, &error))?;
+    .map_err(|error| only_if::explained(store, None, expected.as_ref(), &error))?;
     Ok(json!({"written": written}))
 }
 
