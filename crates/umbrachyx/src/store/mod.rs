@@ -132,13 +132,38 @@ pub struct CommitRequest {
 }
 
 /// What a writer says a key holds: its write is made only if the key
-/// holds exactly this value when the write is applied, and is refused
-/// with [`StoreError::NotEqual`] otherwise. A key that holds nothing is
-/// equal to no value.
+/// holds that when the write is applied, and is refused with
+/// [`StoreError::NotEqual`] otherwise.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Expected {
     pub key: Vec<u8>,
-    pub value: Vec<u8>,
+    pub holds: Holds,
+}
+
+/// What a key is expected to hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Holds {
+    /// Exactly this value. A key that holds nothing is equal to no
+    /// value, the empty one included.
+    Value(Vec<u8>),
+    /// No value: the key was never written, or was removed, or its
+    /// value was erased with its subject. A write that expects this
+    /// creates the key and never overwrites it.
+    Nothing,
+    /// A value, whichever. A write that expects this never creates the
+    /// key.
+    Anything,
+}
+
+impl Holds {
+    /// Whether a key that holds `held` holds what was expected.
+    pub(crate) fn is_met_by(&self, held: Option<&[u8]>) -> bool {
+        match self {
+            Self::Value(value) => held == Some(value.as_slice()),
+            Self::Nothing => held.is_none(),
+            Self::Anything => held.is_some(),
+        }
+    }
 }
 
 /// One thing a writer asks for: a commit, or writes to tables that keep
@@ -374,8 +399,8 @@ pub enum StoreError {
     /// A put names this key, whose table keeps a history: its keys are
     /// written with a commit.
     NotPlain(Vec<u8>),
-    /// The write was to be made only if `key` held a value the writer
-    /// named ([`Expected`]), and it holds `held` instead: another value,
+    /// The write was to be made only if `key` held what the writer
+    /// expected ([`Expected`]), and it holds `held` instead: a value,
     /// or nothing, which is also what a value whose subject was erased
     /// reads as. Nothing was written.
     NotEqual {
@@ -495,7 +520,7 @@ impl fmt::Display for StoreError {
             // The value is left out: errors are printed and logged.
             Self::NotEqual { key, .. } => write!(
                 f,
-                "{:?} does not hold the value the write expected; nothing was written",
+                "{:?} does not hold what the write expected; nothing was written",
                 String::from_utf8_lossy(key)
             ),
             Self::NoPast(name) => write!(

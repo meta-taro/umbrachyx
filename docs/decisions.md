@@ -1070,7 +1070,7 @@ checker to hold the shared secret that mints tokens.
 ## The server
 
 - **It speaks the Redis protocol (RESP2) for `GET`, `SET` (alone or with
-  `IFEQ`) and `PING`.**
+  `NX`, `XX` or `IFEQ`) and `PING`.**
   Existing clients work with it, and `valkey-benchmark` can measure it
   and Valkey with the same tool over the same loopback socket, which is
   what makes read latencies comparable.
@@ -1112,8 +1112,38 @@ checker to hold the shared secret that mints tokens.
     writers' refusals rest on: taken back, the key would hold the old
     value again and a second writer would win too. So it is written,
     with the puts answered before it, before it is answered.
-  - The other `SET` options are refused, `NX` and `XX` among
-    them, and `GET` without `IFEQ`.
+  - The other `SET` options are refused, and `GET` without `NX` or
+    `IFEQ`.
+- **`SET key value NX` writes only if the key holds nothing, and `SET
+  key value XX` only if it holds a value**, with Valkey's replies: `OK`,
+  or nil if the key was not set. A comparison with a value cannot say
+  "nobody has created this yet", because a key that holds nothing equals
+  no value; and that is the precondition an agent needs most often, to
+  claim a slot or to create a record once.
+  - **It is the same precondition as `IFEQ`, with something else
+    expected.** What a write expects of a key is a value, nothing, or
+    anything. It travels with the write and is checked where `IFEQ` is,
+    by the one thread that writes, against the key as the writes before
+    it leave it; and it waits for the disk on a plain-async table for
+    the same reason. Of the clients that create one key, one is
+    answered `OK`.
+  - **"Nothing" is what `GET` answers nil for**: a key never written, a
+    key removed, and a key whose value was erased with its subject. A
+    client that reads nil and then creates the key is not surprised.
+    The empty value is a value.
+  - **One condition per `SET`.** `NX`, `XX` and `IFEQ` exclude each
+    other, and giving two is a syntax error, as in Valkey.
+  - **`NX` takes `GET`, `XX` does not yet.** With `GET` the reply is
+    what the key held before. After an `NX` or an `IFEQ` that was made,
+    the condition itself says what that was: nothing, or the comparison
+    value. After an `XX` it is a value the client did not name, and a
+    write that was made is answered without what it replaced. Rather
+    than read it on the serving thread, where another connection's
+    write could land between the look and the write, `XX` with `GET` is
+    refused. `GET`, then `SET ... IFEQ`, says the same and is safe.
+  - **An option given twice is refused**, `NX NX` included, which
+    Valkey accepts. No client depends on it, and one rule for every
+    option is simpler to read than Valkey's two.
 - **`AUTH <token>` (or `AUTH <user> <token>`, as Redis takes a password)
   names who writes.** Started with the database's public key, the server
   checks a capability token as the MCP session does: its holder becomes
@@ -1310,6 +1340,33 @@ checker to hold the shared secret that mints tokens.
   A diff leaves out the keys the token cannot read instead of refusing,
   so an agent sees its own part of a wider change; a token that allows
   nothing at all, such as an expired one, is refused.
+- **`history` and `diff` answer a page at a time**, because an agent
+  pays for everything it reads with context: 50 rows unless the call
+  gives `limit`, 200 at most, and a page ends once it reaches about
+  64 KiB, since a count of rows bounds nothing when values are long. A
+  page says whether more remain (`more`) and what to send back as
+  `after` to go on (`next`), the names the server's `UMBRA.CELLS` uses.
+  It does not say how many remain: for a history that is a walk of all
+  of it, and for a diff a question to the token for every key, where a
+  count without the question would tell the agent how many keys it
+  cannot read have changed.
+- **`next` names commits, not a position, and allows nothing.** A
+  history goes on after the commit that made the last change shown; a
+  diff carries the two commits its first page compared and the last key
+  shown. Commits are only ever added, so neither moves under writes. An
+  offset was not taken: a change written between two pages would shift
+  every row after it. Nor is the cursor signed or remembered by the
+  session: the token is asked again on every page, and the store checks
+  that the commits a cursor names are ones the call's own arguments lead
+  back to, by walking the key's changes from the branch's newest for a
+  history, and the line of first parents from what `from` and `to` name
+  now for a diff. A cursor made up to name another branch's commits is
+  refused, so a token narrowed to one branch reads no other through it.
+  The walk makes a later page of a long history slower than the first
+  (6 to 39 ms 100,000 changes back, on a busy laptop), and a diff is
+  worked out again for each page (about 30 ms for 100,000 keys); keeping
+  either between calls would be state that must be dropped on every
+  write, and was left out until an agent is seen to need it.
 - **Reads go to the agent's own branch once it exists**, otherwise to
   `main`, unless the call names another branch.
 - **One tool writes: `commit`.** It takes the values to set, the keys to
@@ -1352,9 +1409,29 @@ checker to hold the shared secret that mints tokens.
     written"**, names the key and the branch it was read on, and gives
     the value as `get` would. An agent reads the result as text, and
     the first words are what it most needs to know.
-  - **A key that holds nothing matches no value**, as with `IFEQ`, so
-    "only if the key does not exist" cannot be said yet. It needs the
-    store's precondition to take "holds nothing", which it does not.
+  - **A key that holds nothing matches no value**, as with `IFEQ`.
+    "Only if the key does not exist" is said another way, below.
+- **`only_if` with `"absent": true` in place of a value writes only if
+  the key holds nothing.** It is the MCP form of `SET ... NX`: claim a
+  slot, create a record once. It looks where a value would be compared
+  (the agent's branch, `main` before its first commit, a table without
+  history for a put), and is refused the same way, with what the key
+  holds.
+  - **A field of its own, not a null value.** `{"key": K, "value":
+    null}` was the other candidate. A null is what a client sends for a
+    value it failed to fill in, and read as "absent" it would turn that
+    mistake into a write that overwrites nothing but creates a key
+    nobody meant to create. So null is refused, with the form to send
+    instead, and `absent` says in a word what is asked.
+  - **`value` and `absent` exclude each other, and `absent` is only
+    ever `true`.** Both together ask for a key that holds a value and
+    holds none. `"absent": false` would have to mean "holds any value",
+    which no tool needs yet, so it is refused, not guessed at.
+  - **Whether a key exists is a read.** The token must be allowed to
+    read the key, as for a value: otherwise the yes or no of the write
+    would say which keys outside the token exist. The call is refused
+    before the key is looked at, the same whether or not it holds a
+    value.
 - **An agent reads what became of its change with `status`.** It moves
   on while a change waits, so it has to be able to come back and ask. The
   answer is for the token's branch only and the tool takes no argument,

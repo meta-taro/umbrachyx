@@ -1,7 +1,7 @@
 //! `only_if` on the MCP tools that write: a commit or a put made only if
-//! a key still holds the value the agent read. A refusal writes nothing,
-//! says so, and names the key and what it holds now, which the agent's
-//! token must be allowed to read.
+//! a key still holds the value the agent read, or still holds nothing.
+//! A refusal writes nothing, says so, and names the key and what it
+//! holds now, which the agent's token must be allowed to read.
 //!
 //! Each test makes its own root key and store in a temporary directory.
 //! The data is synthetic: players, gems and items.
@@ -172,6 +172,12 @@ fn only_if(key: &str, value: &str) -> Value {
     json!({"key": key, "value": value})
 }
 
+fn only_if_absent(key: &str) -> Value {
+    json!({"key": key, "absent": true})
+}
+
+const ITEM: &str = "player/42/item";
+
 #[test]
 fn both_writing_tools_list_only_if() {
     let dir = TempDir::new("list");
@@ -187,9 +193,12 @@ fn both_writing_tools_list_only_if() {
             .find(|tool| tool["name"] == name)
             .expect("the tool is listed");
         let schema = &tool["inputSchema"]["properties"]["only_if"];
-        assert_eq!(schema["required"], json!(["key", "value"]), "{name}");
+        assert_eq!(schema["required"], json!(["key"]), "{name}");
         assert_eq!(schema["properties"]["key"]["type"], "string", "{name}");
         assert_eq!(schema["properties"]["value"]["type"], "string", "{name}");
+        assert_eq!(schema["properties"]["absent"]["type"], "boolean", "{name}");
+        assert_eq!(schema["properties"]["absent"]["enum"], json!([true]));
+        assert_eq!(schema["additionalProperties"], false, "{name}");
     }
 }
 
@@ -496,6 +505,9 @@ fn a_malformed_only_if_writes_nothing() {
         json!({"value": "95"}),
         json!({"key": GEMS, "value": 95}),
         json!({"key": GEMS, "value": "95", "branch": "main"}),
+        json!({"key": GEMS, "absent": true, "branch": "main"}),
+        json!({"absent": true}),
+        json!({"key": 42, "absent": true}),
     ] {
         let refused = refusal(
             &mut session,
@@ -554,4 +566,282 @@ fn a_refusal_says_when_the_value_was_erased() {
          holds."
     );
     assert_eq!(dir.log_len(), before);
+}
+
+/// Main with player 42's gems and no item yet.
+fn store_without_item(dir: &TempDir) -> FileStore {
+    let storage = FileStorage::open(&dir.log()).expect("opens file");
+    let mut store = Store::open(storage, SystemClock).expect("opens store");
+    let edits = vec![set(GEMS, "95"), set("player/7/gems", "30")];
+    store
+        .commit(MAIN_BRANCH, edits, by("game:onboarding", "starter grant"))
+        .expect("commits");
+    store
+}
+
+/// "Create it only if nobody has": the branch is not made yet, so main
+/// is where the key must hold nothing.
+#[test]
+fn a_first_commit_creates_a_key_that_main_does_not_hold() {
+    let dir = TempDir::new("absent-first");
+    let mut session = session(store_without_item(&dir));
+
+    let (written, is_error) = call(
+        &mut session,
+        "commit",
+        json!({"set": {ITEM: "sword"}, "why": "first login", "only_if": only_if_absent(ITEM)}),
+    );
+
+    assert!(!is_error, "{written}");
+    assert_eq!(written["branch"], BRANCH);
+    assert_eq!(value_of(&mut session, ITEM), "sword");
+    drop(session);
+    assert_eq!(
+        dir.reopened().get(BRANCH, ITEM.as_bytes()).as_deref(),
+        Some(b"sword".as_slice())
+    );
+}
+
+#[test]
+fn a_first_commit_that_expected_no_value_where_main_holds_one_makes_no_branch() {
+    let dir = TempDir::new("absent-first-refused");
+    let mut session = session(store(&dir));
+    let before = dir.log_len();
+
+    let refused = refusal(
+        &mut session,
+        "commit",
+        json!({"set": {ITEM: "bow"}, "why": "first login", "only_if": only_if_absent(ITEM)}),
+    );
+
+    assert_eq!(
+        refused,
+        "nothing was written: \"player/42/item\" holds \"sword\" on main, where only_if expected \
+         it to hold nothing. Read it again and retry from what it holds."
+    );
+    assert_eq!(dir.log_len(), before, "a refusal adds nothing to the log");
+    drop(session);
+    assert_eq!(dir.reopened().branches().collect::<Vec<_>>(), [MAIN_BRANCH]);
+}
+
+/// Once the branch exists it is what is looked at: the item is gone
+/// from it though main still holds one, so it can be created there, and
+/// once.
+#[test]
+fn a_later_commit_creates_a_key_only_if_the_agents_branch_does_not_hold_it() {
+    let dir = TempDir::new("absent-later");
+    let mut session = session(store(&dir));
+    let removed = call(
+        &mut session,
+        "commit",
+        json!({"remove": [ITEM], "why": "sold"}),
+    );
+    assert!(!removed.1, "{removed:?}");
+
+    let (created, is_error) = call(
+        &mut session,
+        "commit",
+        json!({"set": {ITEM: "bow"}, "why": "bought", "only_if": only_if_absent(ITEM)}),
+    );
+    let before = dir.log_len();
+    let refused = refusal(
+        &mut session,
+        "commit",
+        json!({"set": {ITEM: "axe", GEMS: "1"}, "why": "bought", "only_if": only_if_absent(ITEM)}),
+    );
+
+    assert!(!is_error, "{created}");
+    assert_eq!(
+        refused,
+        "nothing was written: \"player/42/item\" holds \"bow\" on agent/support, where only_if \
+         expected it to hold nothing. Read it again and retry from what it holds."
+    );
+    assert_eq!(dir.log_len(), before, "a refusal adds nothing to the log");
+    assert_eq!(value_of(&mut session, ITEM), "bow");
+    assert_eq!(
+        value_of(&mut session, GEMS),
+        "95",
+        "no key of it is written"
+    );
+}
+
+#[test]
+fn a_put_creates_a_key_only_if_it_holds_nothing() {
+    let dir = TempDir::new("absent-put");
+    let mut session = session(plain_store(&dir));
+
+    let (created, is_error) = call(
+        &mut session,
+        "put",
+        json!({"set": {ITEM: "bow"}, "only_if": only_if_absent(ITEM)}),
+    );
+    let before = dir.log_len();
+    let refused = refusal(
+        &mut session,
+        "put",
+        json!({"set": {ITEM: "axe"}, "only_if": only_if_absent(ITEM)}),
+    );
+
+    assert!(!is_error, "{created}");
+    assert_eq!(created["written"], 1);
+    assert_eq!(
+        refused,
+        "nothing was written: \"player/42/item\" holds \"bow\", where only_if expected it to \
+         hold nothing. Read it again and retry from what it holds."
+    );
+    assert_eq!(dir.log_len(), before, "a refusal adds nothing to the log");
+    assert_eq!(value_of(&mut session, ITEM), "bow");
+}
+
+/// Whether a key holds anything is something read, as its value is: a
+/// token that may not read the key is refused as `get` refuses it,
+/// whether or not the key holds a value.
+#[test]
+fn absent_on_a_key_the_token_cannot_read_is_refused_whether_or_not_it_holds_a_value() {
+    let dir = TempDir::new("absent-unreadable");
+    let mut session = session(store(&dir));
+    let before = dir.log_len();
+    let denied = format!("refused: {}", Denied::OutOfScope);
+
+    for key in [
+        "player/7/gems",
+        "player/7/item",
+        "player/42/email",
+        "player/42/phone",
+    ] {
+        let asked = refusal(&mut session, "get", json!({"key": key}));
+        let refused = refusal(
+            &mut session,
+            "commit",
+            json!({"set": {GEMS: "1"}, "why": "probe", "only_if": only_if_absent(key)}),
+        );
+
+        assert_eq!(refused, denied, "{key}");
+        assert_eq!(refused, asked, "{key}: as get refuses it");
+    }
+
+    assert_eq!(dir.log_len(), before);
+    assert_eq!(value_of(&mut session, GEMS), "95");
+    drop(session);
+    assert_eq!(dir.reopened().branches().collect::<Vec<_>>(), [MAIN_BRANCH]);
+}
+
+#[test]
+fn a_put_with_absent_on_a_key_the_token_cannot_read_is_refused() {
+    let dir = TempDir::new("absent-unreadable-put");
+    let mut session = session(plain_store(&dir));
+    let before = dir.log_len();
+    let denied = format!("refused: {}", Denied::OutOfScope);
+
+    for key in ["player/7/gems", "player/7/item"] {
+        let refused = refusal(
+            &mut session,
+            "put",
+            json!({"set": {GEMS: "1"}, "only_if": only_if_absent(key)}),
+        );
+        assert_eq!(refused, denied, "{key}");
+    }
+
+    assert_eq!(dir.log_len(), before);
+    assert_eq!(value_of(&mut session, GEMS), "95");
+}
+
+#[test]
+fn a_token_that_cannot_read_cannot_ask_whether_a_key_is_absent() {
+    let dir = TempDir::new("absent-write-only");
+    let mut session = write_only_session(store_without_item(&dir));
+    let before = dir.log_len();
+
+    let refused = refusal(
+        &mut session,
+        "commit",
+        json!({"set": {ITEM: "sword"}, "why": "probe", "only_if": only_if_absent(ITEM)}),
+    );
+
+    assert_eq!(refused, format!("refused: {}", Denied::OutOfScope));
+    assert_eq!(dir.log_len(), before);
+}
+
+/// `value` and `absent` say opposite things, and a null value is not a
+/// way to say absent: each is refused with what to send instead.
+#[test]
+fn value_and_absent_exclude_each_other_and_null_is_not_absent() {
+    let dir = TempDir::new("absent-malformed");
+    let mut session = session(store_without_item(&dir));
+    let before = dir.log_len();
+
+    for (bad, message) in [
+        (
+            json!({"key": ITEM, "value": "sword", "absent": true}),
+            "only_if takes value or absent, not both: a key that holds a value is not absent",
+        ),
+        (
+            json!({"key": ITEM, "value": null}),
+            "only_if value must be a string, not null; for a key that must hold nothing, send \
+             {\"key\": ..., \"absent\": true}",
+        ),
+        (
+            json!({"key": ITEM, "value": null, "absent": true}),
+            "only_if value must be a string, not null; for a key that must hold nothing, send \
+             {\"key\": ..., \"absent\": true}",
+        ),
+        (
+            json!({"key": ITEM, "absent": false}),
+            "only_if absent must be true if it is given; to expect a value, send value and \
+             leave absent out",
+        ),
+        (
+            json!({"key": ITEM, "absent": "true"}),
+            "only_if absent must be true if it is given; to expect a value, send value and \
+             leave absent out",
+        ),
+        (
+            json!({"key": ITEM}),
+            "only_if must be {\"key\": ..., \"value\": ...} with the value the key holds, or \
+             {\"key\": ..., \"absent\": true} for a key that must hold nothing",
+        ),
+        (
+            json!({"key": ITEM, "absent": true, "branch": "main"}),
+            "only_if takes no \"branch\", only key and either value or absent",
+        ),
+    ] {
+        for (tool, arguments) in [
+            (
+                "commit",
+                json!({"set": {ITEM: "sword"}, "why": "try", "only_if": bad}),
+            ),
+            ("put", json!({"set": {ITEM: "sword"}, "only_if": bad})),
+        ] {
+            let refused = refusal(&mut session, tool, arguments);
+
+            assert_eq!(refused, message, "{tool} {bad}");
+        }
+    }
+
+    assert_eq!(dir.log_len(), before);
+    assert_eq!(value_of(&mut session, ITEM), Value::Null);
+}
+
+/// A value whose subject was erased reads as nothing, to `get` and here
+/// alike, so the key can be created again.
+#[test]
+fn a_key_whose_value_was_erased_is_absent() {
+    let dir = TempDir::new("absent-erased");
+    let mut store = sealed_store(&dir);
+    store
+        .commit(MAIN_BRANCH, vec![set(GEMS, "95")], by("game:shop", "sale"))
+        .expect("commits");
+    store
+        .erase(b"player/42", by("ops:privacy", "account deletion request"))
+        .expect("erases");
+    let mut session = session(store);
+
+    let (written, is_error) = call(
+        &mut session,
+        "commit",
+        json!({"set": {GEMS: "0"}, "why": "new account", "only_if": only_if_absent(GEMS)}),
+    );
+
+    assert!(!is_error, "{written}");
+    assert_eq!(value_of(&mut session, GEMS), "0");
 }
