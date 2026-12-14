@@ -36,6 +36,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, Read, Write};
 use std::net::TcpStream as StdStream;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::thread;
@@ -127,6 +128,37 @@ impl Queued {
     }
 }
 
+/// Trial only (#68): how often, in microseconds, a serving thread that
+/// stays awake asks the operating system for events; between those asks
+/// it watches only its bell. 0 asks every time round, as before.
+fn trial_poll_every() -> Duration {
+    Duration::from_micros(
+        std::env::var("UMBRACHYX_TRIAL_POLL_EVERY_US")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0),
+    )
+}
+
+/// How the thread that writes tells a serving thread its commits are
+/// written: a count it can watch while awake, and the operating system's
+/// wake only when it has gone to sleep.
+pub(super) struct Bell {
+    waker: Arc<Waker>,
+    rung: AtomicU64,
+    sleeping: AtomicBool,
+}
+
+impl Bell {
+    fn ring(&self) {
+        self.rung.fetch_add(1, Ordering::SeqCst);
+        if self.sleeping.load(Ordering::SeqCst) {
+            // A failed wake leaves the replies for the next one.
+            let _ = self.waker.wake();
+        }
+    }
+}
+
 /// Starts the thread that writes the commits the serving threads queue,
 /// and wakes them once each group is durable. It also keeps the promise
 /// of plain-async tables: a put answered before it was on disk is written
@@ -134,7 +166,7 @@ impl Queued {
 pub(super) fn spawn_writer(
     writer: Writer,
     queued: Arc<Queued>,
-    wakers: Vec<Arc<Waker>>,
+    bells: Vec<Arc<Bell>>,
     sync_every: Duration,
 ) -> io::Result<()> {
     thread::Builder::new()
@@ -145,9 +177,8 @@ pub(super) fn spawn_writer(
             loop {
                 queued.wait(due);
                 writer.write_queued();
-                for waker in &wakers {
-                    // A failed wake leaves the replies for the next one.
-                    let _ = waker.wake();
+                for bell in &bells {
+                    bell.ring();
                 }
                 due = sync_when_due(&writer, due, sync_every);
             }
@@ -202,11 +233,12 @@ fn stop_ahead_of_the_disk(error: &str) -> ! {
 pub(super) struct Handle {
     incoming: Sender<(StdStream, Slot)>,
     waker: Arc<Waker>,
+    bell: Arc<Bell>,
 }
 
 impl Handle {
-    pub(super) fn waker(&self) -> Arc<Waker> {
-        Arc::clone(&self.waker)
+    pub(super) fn bell(&self) -> Arc<Bell> {
+        Arc::clone(&self.bell)
     }
 
     /// Hands a connection to the thread. If the thread is gone, the
@@ -224,7 +256,15 @@ pub(super) fn spawn(server: Server, number: usize) -> io::Result<Handle> {
     let poll = Poll::new()?;
     let waker = Arc::new(Waker::new(poll.registry(), WAKE)?);
     let (incoming, received) = mpsc::channel();
+    let bell = Arc::new(Bell {
+        waker: Arc::clone(&waker),
+        rung: AtomicU64::new(0),
+        sleeping: AtomicBool::new(false),
+    });
     let mut serving = Loop {
+        bell: Arc::clone(&bell),
+        heard: 0,
+        poll_every: trial_poll_every(),
         server,
         poll,
         incoming: received,
@@ -237,7 +277,11 @@ pub(super) fn spawn(server: Server, number: usize) -> io::Result<Handle> {
     thread::Builder::new()
         .name(format!("resp loop {number}"))
         .spawn(move || serving.run())?;
-    Ok(Handle { incoming, waker })
+    Ok(Handle {
+        incoming,
+        waker,
+        bell,
+    })
 }
 
 struct Connection {
@@ -308,6 +352,12 @@ struct Loop {
     chunk: Vec<u8>,
     /// How long to keep looking for more before sleeping.
     stay_awake: Duration,
+    /// Rung by the thread that writes once commits are written.
+    bell: Arc<Bell>,
+    /// The bell's count when this thread last looked.
+    heard: u64,
+    /// Trial only: how often to ask the operating system while awake.
+    poll_every: Duration,
 }
 
 impl Loop {
@@ -325,6 +375,9 @@ impl Loop {
                 continue;
             }
             let mut ready = std::mem::take(&mut again);
+            if self.heard_bell() {
+                ready.extend(&self.awaiting);
+            }
             for event in &events {
                 if event.token() == WAKE {
                     // New connections, or commits written: either way the
@@ -353,14 +406,47 @@ impl Loop {
             return self.poll.poll(events, Some(Duration::ZERO));
         }
         let idle_since = Instant::now();
+        let mut asked = idle_since;
+        self.poll.poll(events, Some(Duration::ZERO))?;
+        if !events.is_empty() || self.bell_rang() {
+            return Ok(());
+        }
         while idle_since.elapsed() < self.stay_awake {
-            self.poll.poll(events, Some(Duration::ZERO))?;
-            if !events.is_empty() {
+            if self.bell_rang() {
+                events.clear();
                 return Ok(());
+            }
+            if asked.elapsed() >= self.poll_every {
+                asked = Instant::now();
+                self.poll.poll(events, Some(Duration::ZERO))?;
+                if !events.is_empty() {
+                    return Ok(());
+                }
             }
             std::hint::spin_loop();
         }
-        self.poll.poll(events, None)
+        self.bell.sleeping.store(true, Ordering::SeqCst);
+        if self.bell_rang() {
+            self.bell.sleeping.store(false, Ordering::SeqCst);
+            events.clear();
+            return Ok(());
+        }
+        let slept = self.poll.poll(events, None);
+        self.bell.sleeping.store(false, Ordering::SeqCst);
+        slept
+    }
+
+    /// Whether the bell rang since this thread last took notice of it.
+    fn bell_rang(&self) -> bool {
+        self.bell.rung.load(Ordering::SeqCst) != self.heard
+    }
+
+    /// Takes notice of the bell; true if it rang since the last time.
+    fn heard_bell(&mut self) -> bool {
+        let rung = self.bell.rung.load(Ordering::SeqCst);
+        let rang = rung != self.heard;
+        self.heard = rung;
+        rang
     }
 
     /// Delivers what was written, reads, and replies, for each ready

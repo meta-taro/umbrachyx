@@ -288,9 +288,9 @@ impl Server {
             })
             .collect();
         assert!(!loops.is_empty(), "no serving thread could start");
-        let wakers = loops.iter().map(event::Handle::waker).collect();
+        let bells = loops.iter().map(event::Handle::bell).collect();
         let queued = Arc::clone(&self.queued);
-        event::spawn_writer(self.writer.clone(), queued, wakers, self.sync_every)
+        event::spawn_writer(self.writer.clone(), queued, bells, self.sync_every)
             .expect("the thread that writes commits starts");
         let mut next = 0;
         loop {

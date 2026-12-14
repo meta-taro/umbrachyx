@@ -1,0 +1,64 @@
+# Trial only, not for merging (#68): serving threads that watch a bell for
+# written commits while awake and ask the operating system less often,
+# beside the development branch, on one x86 runner in turn.
+name: trial
+
+on:
+  push:
+    branches: ['trial/**']
+
+permissions:
+  contents: read
+
+jobs:
+  trial:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Build
+        run: |
+          b="$RUNNER_TEMP/b"; mkdir -p "$b"
+          git worktree add -q "$RUNNER_TEMP/src-base" origin/develop
+          (cd "$RUNNER_TEMP/src-base" && CARGO_TARGET_DIR="$RUNNER_TEMP/t-base" cargo build -q --release -p umbrachyx)
+          cargo build -q --release -p umbrachyx
+          mkdir -p "$b/base/bin"; cp "$RUNNER_TEMP/t-base/release/umbrachyx" "$b/base/bin/"
+          cp target/release/umbrachyx "$b/trial-umbrachyx"
+          for every in 0 10 25; do
+            mkdir -p "$b/bell$every/bin"
+            printf '#!/bin/sh\nUMBRACHYX_TRIAL_POLL_EVERY_US=%s exec %s "$@"\n' "$every" "$b/trial-umbrachyx" > "$b/bell$every/bin/umbrachyx"
+            chmod +x "$b/bell$every/bin/umbrachyx"
+          done
+      - name: Valkey
+        run: |
+          git clone --quiet --depth 1 --branch 9.1.3 https://github.com/valkey-io/valkey.git "$RUNNER_TEMP/valkey"
+          make -C "$RUNNER_TEMP/valkey" -j"$(nproc)" BUILD_TLS=no >/dev/null
+          echo "$RUNNER_TEMP/valkey/src" >> "$GITHUB_PATH"
+      - name: Disk
+        run: |
+          mkdir -p out
+          lscpu | grep -E '^(Model name|CPU\(s\)|Thread|Core)' | tee out/machine.txt
+          b="$RUNNER_TEMP/b"
+          TMPDIR="$RUNNER_TEMP" bash bench/trial-quiet-ab.sh 3 "$b/base/bin/umbrachyx" "$b/bell0/bin/umbrachyx" "$b/bell10/bin/umbrachyx" "$b/bell25/bin/umbrachyx" | tee out/disk.csv
+      - name: Valkey rows
+        run: |
+          value=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+          for round in 1 2 3; do
+            d="$(mktemp -d -p "$RUNNER_TEMP")"
+            valkey-server --port 6395 --dir "$d" --save '' --appendonly yes --appendfsync always --daemonize yes >/dev/null
+            until valkey-cli -p 6395 ping >/dev/null 2>&1; do sleep 0.1; done
+            valkey-benchmark -p 6395 -n 1000000 -r 1000000 -c 50 -P 64 -q SET key:__rand_int__ "$value" >/dev/null 2>&1
+            for clients in 8 64; do
+              rate="$(valkey-benchmark -p 6395 -r 1000000 --csv -n 200000 -c "$clients" SET key:__rand_int__ "$value" 2>/dev/null | grep -v '"test"' | cut -d, -f2 | tr -d '"')"
+              echo "$round,valkey-always,set-c$clients,$rate" | tee -a out/valkey.csv
+            done
+            valkey-cli -p 6395 shutdown nosave >/dev/null 2>&1 || true
+            rm -rf "$d"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: trial
+          path: out
