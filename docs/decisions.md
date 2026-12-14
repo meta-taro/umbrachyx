@@ -515,7 +515,11 @@ new request, so each one starts again. On the release machine a
 connection that sent a token wrote 32,979 times a second where one
 without wrote 84,685, before this change. Caching decisions would need
 to know when a token's own checks stop holding, which is biscuit's to
-say, so it is not done.
+say, so it is not done. Reads are decided without biscuit where the
+token is one `issue` and `narrow` made, whose checks are all of shapes
+that can be read out of it; writes are still biscuit's ([The
+server](#the-server), "Reads over the Redis protocol ask the token
+too").
 This is a problem to solve, not a reason to leave biscuit:
 macaroons, the other well-known scheme that narrows offline, need every
 checker to hold the shared secret that mints tokens.
@@ -1230,23 +1234,51 @@ checker to hold the shared secret that mints tokens.
     were; `PING` and `AUTH` are answered, and so are `UMBRA.BACKUP` and
     `UMBRA.REPLICATION`. Replicas are fed on their own port, which this
     does not touch.
-  - **The cost** is one check of the token, about 20 µs, for each key
-    asked or shown, and nothing that could be measured for a connection
-    without `AUTH`, whose read first looks whether the connection holds
-    a token. On a laptop (Apple M4, four threads serving), 50 clients
-    sending 16 `GET`s at a time over a million keys got 2.02 million a
-    second before and 1.99 million after, the medians of 18 rows each;
-    rows of both fell to 1.5 million while the laptop did other work.
-    With `AUTH` they got 222,000 a second, where they had got 1.98
-    million while the token was not asked: 18 µs of a serving thread
-    for each `GET`
+  - **A read is decided from what the token allows, taken out of it
+    once.** Biscuit builds its facts and rules again for each request,
+    about 18 µs, and with every read asking it, 50 clients sending 16
+    `GET`s at a time got 222,000 a second with `AUTH` where they got
+    two million without. What a token as `umbrachyx token issue` and
+    `narrow` make it allows to be read is its purpose, the prefixes its
+    keys start with, its columns and its earliest expiry. They are read
+    out of the token on its first read, and each read after is those
+    comparisons, the time against the expiry among them.
+  - **The answer has to be biscuit's**, the reason for a refusal
+    included, so a token is read this way only when nothing in it could
+    make biscuit answer otherwise. Biscuit decides every read of a token
+    that holds any of: a check of a shape `issue` and `narrow` do not
+    write (one on the branch, one with several conditions, `check
+    all`); a rule; a fact in a block its holder appended, since a
+    block's checks see its own facts and a check that looks like a
+    narrowing may then hold for another reason; a fact in the first
+    block that `issue` does not write; a narrowing whose text holds
+    `time(` or `branch(`, since the reason for a refusal is told from
+    the text of the check that failed; or more than 256 facts. A test
+    asks both about 21,420 reads of 17 tokens, issued and narrowed
+    every way `narrow` can, and they agree on each; another shows that
+    tokens of each kind above are left to biscuit, and that some of
+    them are answered as no narrowing would be. Writes and approvals
+    are decided by biscuit as before.
+  - **The cost**, on a laptop (Apple M4, four threads serving), 50
+    clients sending 16 `GET`s at a time over a million keys: with
+    `AUTH` 1.54 million a second and without it 1.64 million, the
+    medians of 36 rows each on a machine busy enough that single rows
+    ran from 0.6 to 2.0 million; before any of this, when a read did
+    not ask the token, 1.52 and 1.54 million in the same runs
     ([`bench/results/2026-12-14-reads-ask-the-token/`](../bench/results/2026-12-14-reads-ask-the-token/)).
-    An authenticated `SET` has paid the same check since `AUTH` was
-    added. Keeping a token's decisions between requests, which would
-    make this cheaper, is not built. The checks of a listing are made
-    on the thread that serves the connection, not the one that writes
-    commits, and only for keys the token is for: a token for one player
-    does not walk a branch of millions.
+    A connection without `AUTH` pays a look at whether it holds a
+    token. A token left to biscuit pays the 18 µs for each key asked or
+    shown, as an authenticated `SET` does for each write. The checks of
+    a listing are made on the thread that serves the connection, not
+    the one that writes commits, and only for keys the token is for: a
+    token for one player does not walk a branch of millions.
+  - **A read kept off a branch is refused in its own words.** A holder
+    can keep a token to some branches with a check biscuit allows, and
+    a read of another, or a diff with a side there, was refused as
+    `writes must go to a branch, not main`, the words for a write to
+    `main`. It is now `the token does not reach a branch this request
+    touches`, over the Redis protocol and in the MCP session; only a
+    write to `main` is refused as that.
 - **It listens only on 127.0.0.1 unless told otherwise**, because reads
   and writes need a token only with `--require-auth`. `serve
   --bind <address>` listens on another of the machine's addresses, for a

@@ -591,7 +591,9 @@ fn a_diff_shows_no_value_from_a_side_the_token_cannot_read() {
         // What the token reads where it may, and is refused where it may not.
         let (own, is_error) = agent.call("get", json!({"key": "player/42/gems"}));
         assert!(!is_error, "{check}: {own}");
-        agent.refused("get", json!({"key": "player/42/gems", "branch": "main"}));
+        let off_branch = "refused: the token does not reach a branch this request touches";
+        let refusal = agent.refused("get", json!({"key": "player/42/gems", "branch": "main"}));
+        assert_eq!(refusal, off_branch, "{check}");
 
         for (from, to) in [
             ("main", BRANCH),
@@ -605,6 +607,8 @@ fn a_diff_shows_no_value_from_a_side_the_token_cannot_read() {
             let (text, _) = agent.call("diff", json!({"from": from, "to": to}));
             assert!(!text.contains("7000"), "{check}, {from}..{to}: {text}");
             assert!(!text.contains("shield"), "{check}, {from}..{to}: {text}");
+            // The diff is refused whole, and not as a write to main.
+            assert_eq!(text, off_branch, "{check}, {from}..{to}");
         }
     }
 }

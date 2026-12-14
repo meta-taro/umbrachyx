@@ -25,6 +25,7 @@ use biscuit_auth::{
     UnverifiedBiscuit,
 };
 
+mod fast;
 mod reads;
 mod scope;
 mod work;
@@ -113,6 +114,9 @@ pub enum Denied {
     Expired,
     /// A write to the main branch. Writes go to a branch and are merged.
     MainBranch,
+    /// The token's holder kept it to some branches, and the request
+    /// reads, or decides about, another.
+    OffBranch,
     /// The operation, key, column or purpose is outside the token.
     OutOfScope,
     /// The token's signatures are good, but what its holder appended asks
@@ -130,6 +134,7 @@ impl fmt::Display for Denied {
             Self::Invalid => "the token is not valid",
             Self::Expired => "the token has expired",
             Self::MainBranch => "writes must go to a branch, not main",
+            Self::OffBranch => "the token does not reach a branch this request touches",
             Self::OutOfScope => "the request is outside what the token allows",
             Self::TooCostly => "the token asks for more work than one check may take",
             Self::Unfinished => "the check did not finish in time; send the request again",
@@ -331,7 +336,12 @@ const POLICY: &str = r#"
 /// decides one for every write. Each request is still decided by biscuit,
 /// over all the token's blocks: only the signatures are not checked again,
 /// and they cannot change.
-pub struct Verified(Biscuit);
+///
+/// A read is the exception where the token is one `issue` and `narrow`
+/// made: what such a token allows to be read is taken out of it once, on
+/// its first read, and its reads are decided from that, as biscuit would
+/// decide them (see `fast`).
+pub struct Verified(Biscuit, OnceLock<Option<fast::ReadScope>>);
 
 impl Verified {
     /// Refuses a token not signed by `root`, or damaged, and one whose
@@ -339,7 +349,7 @@ impl Verified {
     pub fn new(token: &[u8], root: PublicKey) -> Result<Self, Denied> {
         let token = Biscuit::from(token, root).map_err(|_| Denied::Invalid)?;
         work::bounded(&token)?;
-        Ok(Self(token))
+        Ok(Self(token, OnceLock::new()))
     }
 
     /// Who holds the token and where its writes go. It does not decide any
@@ -374,6 +384,11 @@ impl Verified {
     /// Decides one request. Runs at the database's boundary, before the
     /// request reaches the log or the tree.
     pub fn authorize(&self, request: &Request<'_>) -> Result<(), Denied> {
+        if request.operation == Operation::Read
+            && let Some(scope) = self.1.get_or_init(|| fast::ReadScope::of(self))
+        {
+            return scope.decide(request);
+        }
         self.authorize_within(request, LIMITS)
     }
 
@@ -404,12 +419,21 @@ impl Verified {
             Ok(_) => Ok(()),
             Err(Token::FailedLogic(
                 Logic::Unauthorized { checks, .. } | Logic::NoMatchingPolicy { checks },
-            )) => Err(reason(&checks)),
+            )) => Err(match reason(&checks) {
+                // A check on the branch failed. Only a write to main is
+                // refused as that.
+                Denied::MainBranch if !is_write_to_main(request) => Denied::OffBranch,
+                denied => denied,
+            }),
             // Anything else is refused too: a request is allowed only by
             // a policy that matched.
             Err(error) => Err(undecided(&error)),
         }
     }
+}
+
+fn is_write_to_main(request: &Request<'_>) -> bool {
+    request.operation == Operation::Write && request.branch == MAIN_BRANCH
 }
 
 /// Why biscuit gave no decision. Reaching a limit is not the token being

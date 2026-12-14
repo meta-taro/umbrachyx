@@ -36,7 +36,7 @@ pub struct Scope {
 }
 
 /// One check of a token, as far as it can be put into words.
-enum Limit {
+pub(super) enum Limit {
     Expires(u64),
     Operation(String),
     KeyPrefix(String),
@@ -127,7 +127,7 @@ fn longer_prefix(a: String, b: String) -> Option<String> {
     }
 }
 
-fn limit(check: &Check) -> Limit {
+pub(super) fn limit(check: &Check) -> Limit {
     if check.kind != CheckKind::One {
         return Limit::Other;
     }

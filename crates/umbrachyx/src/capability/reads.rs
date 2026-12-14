@@ -85,7 +85,7 @@ impl<'a> Reads<'a> {
                 | Denied::TooCostly
                 | Denied::Unfinished),
             ) => Err(denied),
-            Ok(()) | Err(Denied::OutOfScope | Denied::MainBranch) => Ok(()),
+            Ok(()) | Err(Denied::OutOfScope | Denied::MainBranch | Denied::OffBranch) => Ok(()),
         }
     }
 

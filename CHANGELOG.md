@@ -16,15 +16,20 @@
   as well as writes** (`NOAUTH`); `PING`, `AUTH`, `UMBRA.BACKUP` and
   `UMBRA.REPLICATION` are still answered. A connection without `AUTH`
   to a server not started with `--require-auth` reads everything, as
-  before, and as fast: on a laptop, 50 clients sending 16 `GET`s at a
-  time got 2.02 million a second before and 1.99 million after (medians
-  of 18 rows each; rows of both fell to 1.5 million while the laptop did
-  other work). With `AUTH`, each key read or listed costs one check of
-  the token, about 20 µs, as each authenticated `SET` already did: the
-  same `GET`s got 222,000 a second, where they had got 1.98 million
-  while the token was not asked
-  ([`bench/results/2026-12-14-reads-ask-the-token/`](bench/results/2026-12-14-reads-ask-the-token/);
-  [`docs/decisions.md`](docs/decisions.md), "The server").
+  before. A read from a token as `umbrachyx token issue` and `narrow`
+  make it is decided from what the token allows, taken out of it once,
+  and tested to be what biscuit decides; a token that holds anything
+  else is decided by biscuit for every read, at about 18 µs. On a busy
+  laptop, 50 clients sending 16 `GET`s at a time got 1.54 million a
+  second with `AUTH` and 1.64 million without, where they got 1.52 and
+  1.54 million before, when a read did not ask the token (medians of 36
+  rows each, single rows from 0.6 to 2.0 million;
+  [`bench/results/2026-12-14-reads-ask-the-token/`](bench/results/2026-12-14-reads-ask-the-token/);
+  [`docs/decisions.md`](docs/decisions.md), "The server"). A read of a
+  branch the token's holder kept it off, or a diff with a side there, is
+  refused as `the token does not reach a branch this request touches`,
+  over the Redis protocol and in the MCP session; it was refused in the
+  words for a write to `main`.
 - **A busy machine no longer refuses a valid token, and a token built to
   be expensive is refused before it is evaluated.** Checking a token had
   50 ms on the wall clock, and running out was reported as `the token is

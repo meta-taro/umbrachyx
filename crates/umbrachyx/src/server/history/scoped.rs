@@ -16,8 +16,8 @@
 //! looked at, whoever made them.
 //!
 //! The token is asked here, on the thread that serves the connection: a
-//! check takes about 20 µs, and a page of them on the committer's thread
-//! would hold the writes back. The store is asked in turns for the same
+//! check that biscuit makes takes about 20 µs, and a page of them on the
+//! committer's thread would hold the writes back. The store is asked in turns for the same
 //! reason, each reading a bounded number of entries, and only of the keys
 //! the token is for ([`Scope::admits`]), so a token for one player does
 //! not walk a branch of millions.
