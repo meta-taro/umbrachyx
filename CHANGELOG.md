@@ -2,6 +2,43 @@
 
 ## Unreleased
 
+- **Reads over the Redis protocol ask the token too.** A connection that
+  sent `AUTH` is answered what its token may read, as the MCP session
+  answers the same token; until now `AUTH` bound only its writes, and it
+  read every key and its history. `GET`, `TYPE`, `TTL` and
+  `UMBRA.HISTORY` of a key outside the token are `NOPERM`, in the same
+  words whether or not the key holds a value. `SCAN`, `UMBRA.CELLS`,
+  `UMBRA.DIFF`, `UMBRA.LOG` and `UMBRA.TABLES` leave out what the token
+  cannot read, and a `SCAN` cursor, `next` and `more` count only its
+  keys. `UMBRA.PENDING` and `UMBRA.DECISIONS` show a token that may
+  approve everything and any other token its own branch's, with the
+  keys and tables of a change counted as far as that token reads, and a
+  change it reads no key of not listed. A token its holder kept off a
+  branch is refused a listing of it whatever the branch holds, and a
+  diff by a commit's id whether or not the commit exists. An expired token is refused. **A `SET` with `NX`,
+  `XX`, `IFEQ` or `GET` now needs a token that reads the key as well as
+  writes it** (`NOPERM` otherwise): whether such a write is made says
+  what the key holds, and a token that only writes learned values that
+  way. `UMBRA.BACKUP` and `UMBRA.REPLICATION` are answered to a
+  connection that sent `AUTH` only if its token may approve.
+  **`--require-auth` now refuses reads without `AUTH` as well as
+  writes** (`NOAUTH`), those two commands included; `PING` and `AUTH`
+  are still answered. A connection without `AUTH`
+  to a server not started with `--require-auth` reads everything, as
+  before. A read from a token as `umbrachyx token issue` and `narrow`
+  make it is decided from what the token allows, taken out of it once,
+  and tested to be what biscuit decides; a token that holds anything
+  else is decided by biscuit for every read, at about 18 µs. On a busy
+  laptop, 50 clients sending 16 `GET`s at a time got 1.54 million a
+  second with `AUTH` and 1.64 million without, where they got 1.52 and
+  1.54 million before, when a read did not ask the token (medians of 36
+  rows each, single rows from 0.6 to 2.0 million;
+  [`bench/results/2026-12-14-reads-ask-the-token/`](bench/results/2026-12-14-reads-ask-the-token/);
+  [`docs/decisions.md`](docs/decisions.md), "The server"). A read of a
+  branch the token's holder kept it off, or a diff with a side there, is
+  refused as `the token does not reach a branch this request touches`,
+  over the Redis protocol and in the MCP session; it was refused in the
+  words for a write to `main`.
 - **A busy machine no longer refuses a valid token, and a token built to
   be expensive is refused before it is evaluated.** Checking a token had
   50 ms on the wall clock, and running out was reported as `the token is

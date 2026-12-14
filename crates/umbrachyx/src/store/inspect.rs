@@ -12,6 +12,24 @@ use super::{
 use crate::log::{Engine, Storage};
 use crate::tree::Bytes;
 
+/// A walk over the cells of a branch for a reader held to some keys
+/// ([`Store::cells_within`]).
+pub struct Walk<'a> {
+    pub branch: &'a str,
+    /// Every key the reader may be shown starts with this, so the walk
+    /// starts at the first such key and ends at the last.
+    pub prefix: &'a [u8],
+    /// The key to go on after, as [`Store::cells`] takes it.
+    pub after: Option<&'a [u8]>,
+    /// Which keys under the prefix are the reader's. The others are
+    /// passed over.
+    pub admits: &'a dyn Fn(&[u8]) -> bool,
+    /// The most cells returned, and the most entries read to find them:
+    /// the walk runs where commits are written, which wait for it.
+    pub limit: usize,
+    pub examine: usize,
+}
+
 /// The reads of [`Store`] that do not depend on its storage or clock.
 pub trait Inspect {
     /// [`Store::keeps_history`]. Whoever answers about the past asks
@@ -33,6 +51,8 @@ pub trait Inspect {
         to: Option<&CommitId>,
     ) -> Result<Vec<ValueChange>, StoreError>;
     fn cells(&self, branch: &str, after: Option<&[u8]>, limit: usize) -> Vec<(Bytes, Cell)>;
+    /// [`Store::cells_within`].
+    fn cells_within(&self, walk: &Walk<'_>) -> (Vec<(Bytes, Cell)>, Option<Bytes>);
     /// Every declared table and its engine ([`Store::tables`]).
     fn tables(&self) -> Vec<(Vec<u8>, Engine)>;
     /// [`Store::table_without_history_of`].
@@ -108,6 +128,49 @@ impl<S: Storage, C: Clock> Store<S, C> {
             .take(limit)
             .map(|(key, cell)| (key.clone(), self.revealed(key, cell)))
             .collect()
+    }
+}
+
+impl<S: Storage, C: Clock> Store<S, C> {
+    /// As [`Store::cells`], for a reader held to some keys: the cells
+    /// whose keys start with the walk's prefix and that it admits, in key
+    /// order. With them, the key to go on after if the walk stopped
+    /// before the keys under the prefix ended, because it had its fill of
+    /// cells or of entries read; `None` once none is left. Reaching the
+    /// prefix costs one path down the tree, not the keys before it.
+    pub fn cells_within(&self, walk: &Walk<'_>) -> (Vec<(Bytes, Cell)>, Option<Bytes>) {
+        let mut cells = Vec::new();
+        let Some(head) = self.branches.get(walk.branch) else {
+            return (cells, None);
+        };
+        let tree = head.tree();
+        let kept = |key: &Bytes, bytes: &[u8]| {
+            let cell = decode_cell(bytes);
+            ((walk.admits)(key) && cell.value.is_some())
+                .then(|| (key.clone(), self.revealed(key, cell)))
+        };
+        // Where the walk starts, as the key before it. A key that is the
+        // prefix itself comes first and `iter_after` would pass it.
+        let start = match walk.after.filter(|after| *after >= walk.prefix) {
+            Some(after) => Bytes::from(after),
+            None => {
+                let prefix = Bytes::from(walk.prefix);
+                cells.extend(tree.get(&prefix).and_then(|bytes| kept(&prefix, bytes)));
+                prefix
+            }
+        };
+        let mut last = &start;
+        for (read, (key, bytes)) in tree.iter_after(&start).enumerate() {
+            if !key.starts_with(walk.prefix) {
+                return (cells, None);
+            }
+            if cells.len() >= walk.limit || read >= walk.examine {
+                return (cells, Some(last.clone()));
+            }
+            cells.extend(kept(key, bytes));
+            last = key;
+        }
+        (cells, None)
     }
 }
 
@@ -255,6 +318,10 @@ impl<S: Storage, C: Clock> Inspect for Store<S, C> {
 
     fn cells(&self, branch: &str, after: Option<&[u8]>, limit: usize) -> Vec<(Bytes, Cell)> {
         Store::cells(self, branch, after, limit)
+    }
+
+    fn cells_within(&self, walk: &Walk<'_>) -> (Vec<(Bytes, Cell)>, Option<Bytes>) {
+        Store::cells_within(self, walk)
     }
 
     fn tables(&self) -> Vec<(Vec<u8>, Engine)> {

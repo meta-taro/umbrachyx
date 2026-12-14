@@ -278,6 +278,33 @@ impl PlainMap {
         (keys, false)
     }
 
+    /// As [`PlainMap::keys`], of the keys `admits` only: the `count` of
+    /// them after the first `skip`, and whether another follows. Every
+    /// key before the place is looked at, since which are admitted is
+    /// not known without looking.
+    pub fn keys_where(
+        &self,
+        skip: usize,
+        count: usize,
+        admits: impl Fn(&[u8]) -> bool,
+    ) -> (Vec<Bytes>, bool) {
+        let mut skip = skip;
+        let mut keys = Vec::new();
+        for part in &self.parts {
+            let part = read(part);
+            for held in part.keys().filter(|held| admits(&held.key)) {
+                if skip > 0 {
+                    skip -= 1;
+                } else if keys.len() == count {
+                    return (keys, true);
+                } else {
+                    keys.push(held.key.clone());
+                }
+            }
+        }
+        (keys, false)
+    }
+
     /// Every key and what it holds, in key order. Each part is read at a
     /// moment of its own, so writes made meanwhile may or may not show.
     pub fn sorted_entries(&self) -> Vec<(Bytes, Bytes)> {

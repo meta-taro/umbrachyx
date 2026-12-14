@@ -14,12 +14,11 @@ mod paging;
 mod tools;
 
 use std::io::{self, BufRead, Read, Write};
-use std::time::SystemTime;
 
 use biscuit_auth::PublicKey;
 use serde_json::{Value, json};
 
-use crate::capability::{Denied, Holder, Operation, Request, Verified};
+use crate::capability::{Denied, Holder, Operation, Reads, Verified};
 use crate::log::Storage;
 use crate::store::{Clock, Store};
 
@@ -138,15 +137,13 @@ impl<S: Storage, C: Clock> Session<S, C> {
     /// `branch`. The column is the last part of the key, as in
     /// `player/42/gems`. The purpose is the token's own.
     fn check(&self, operation: Operation, branch: &str, key: &str) -> Result<(), Denied> {
-        let column = key.rsplit('/').next().unwrap_or(key);
-        self.token.authorize(&Request {
-            operation,
-            branch,
-            key,
-            column,
-            purpose: &self.holder.purpose,
-            now: SystemTime::now(),
-        })
+        self.reads().check(operation, branch, key)
+    }
+
+    /// The token, for the questions a connection to the server asks of
+    /// one too.
+    fn reads(&self) -> Reads<'_> {
+        Reads::new(&self.token, &self.holder)
     }
 }
 

@@ -138,6 +138,41 @@ impl View {
         (keys, has_more)
     }
 
+    /// As [`View::keys`], for a reader held to some keys: only the
+    /// entries whose keys `admits` are counted, by `skip` and by `count`,
+    /// and more follow only if another of them does. A place named this
+    /// way says nothing of the keys between, nor of how many there are.
+    pub fn keys_where(
+        &self,
+        branch: &str,
+        skip: usize,
+        count: usize,
+        admits: impl Fn(&[u8]) -> bool,
+    ) -> (Vec<Bytes>, bool) {
+        let Some((tree, latest, [newer, older])) = self.states.get(branch) else {
+            return (Vec::new(), false);
+        };
+        let latest = latest.iter().map(|(key, cell)| (key, &**cell));
+        let mut entries = with_cells_beside(tree, [newer, older])
+            .chain(latest)
+            .filter(|(key, _)| admits(key));
+        let passed = entries.by_ref().take(skip).count();
+        let mut read = 0;
+        let mut keys: Vec<Bytes> = entries
+            .by_ref()
+            .take(count)
+            .inspect(|_| read += 1)
+            .filter(|(_, bytes)| decode_cell(bytes).value.is_some())
+            .map(|(key, _)| key.clone())
+            .collect();
+        if read == count && entries.next().is_some() {
+            return (keys, true);
+        }
+        let (plain, has_more) = self.plain.keys_where(skip - passed, count - read, &admits);
+        keys.extend(plain);
+        (keys, has_more)
+    }
+
     /// As [`View::get`], for a reader that sends the value on and keeps
     /// nothing: the value is copied once, when it is opened, where `get`
     /// hands out bytes that can be shared and copies it for that.

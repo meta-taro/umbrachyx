@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use super::paging::{self, DiffCursor, Page};
 use super::{Session, only_if};
-use crate::capability::{Denied, Operation};
+use crate::capability::{self, Denied, Operation};
 use crate::log::{Edit, Storage};
 use crate::report::{self, shown};
 use crate::store::{Clock, MAIN_BRANCH, Provenance, ValueChange, short};
@@ -249,6 +249,17 @@ fn diff<S: Storage, C: Clock>(session: &Session<S, C>, arguments: &Value) -> Out
     let limit = paging::limit(arguments)?;
     let after = paging::diff_after(arguments)?;
     let store = &session.store;
+    // The branches the names stand for, and the token asked about them,
+    // before either name is looked up or any change looked at: a token
+    // kept off a side is refused whether or not a commit of that name
+    // exists, and whether or not a key of its own changed.
+    let mut sides = branches_of(session, from_name);
+    for branch in branches_of(session, to_name) {
+        if !sides.contains(&branch) {
+            sides.push(branch);
+        }
+    }
+    session.reads().reaches(&sides).map_err(refused)?;
     let named_from = store.resolve(from_name).map_err(|e| e.to_string())?;
     let named_to = store.resolve(to_name).map_err(|e| e.to_string())?;
     let (from, to) = match &after {
@@ -261,12 +272,6 @@ fn diff<S: Storage, C: Clock>(session: &Session<S, C>, arguments: &Value) -> Out
         }
         Some(_) => return Err(paging::not_this_calls_cursor()),
     };
-    let mut sides = branches_of(session, from_name);
-    for branch in branches_of(session, to_name) {
-        if !sides.contains(&branch) {
-            sides.push(branch);
-        }
-    }
     let changes = store
         .diff(Some(&from), Some(&to))
         .map_err(|e| e.to_string())?;
@@ -346,23 +351,10 @@ fn diff_page<'c, S: Storage, C: Clock>(
 }
 
 /// The branches the token is asked about for a side of a diff named
-/// `revision`, as [`Store::resolve`] reads the name: a branch, or a branch
-/// and `~n`, is that branch. A commit's id names no branch, and a token
-/// kept off a branch must not read that branch's commits by their ids, so
-/// it is asked about every branch.
-///
-/// [`Store::resolve`]: crate::store::Store::resolve
+/// `revision` ([`capability::sides`]).
 fn branches_of<S: Storage, C: Clock>(session: &Session<S, C>, revision: &str) -> Vec<String> {
-    let exists = |name: &str| session.store.branches().any(|branch| branch == name);
-    let branch = match revision.rsplit_once('~') {
-        Some((branch, back)) if back.parse::<usize>().is_ok() => branch,
-        _ => revision,
-    };
-    if exists(branch) {
-        vec![branch.to_owned()]
-    } else {
-        session.store.branches().map(str::to_owned).collect()
-    }
+    let branches: Vec<&str> = session.store.branches().collect();
+    capability::sides(&branches, revision)
 }
 
 /// Whether the token may read `key` on every one of `branches`. A token
@@ -372,57 +364,17 @@ fn may_read<S: Storage, C: Clock>(
     branches: &[String],
     key: &str,
 ) -> Result<bool, String> {
-    for branch in branches {
-        match session.check(Operation::Read, branch, key) {
-            Ok(()) => {}
-            Err(Denied::OutOfScope) => return Ok(false),
-            Err(denied) => return Err(refused(denied)),
-        }
-    }
-    Ok(true)
+    session.reads().key(branches, key).map_err(refused)
 }
 
 /// Whether the token may read some key of `table` on every one of
-/// `branches`, asked as a read of each key [`probes`] makes, so every check
-/// of the token counts: expiry, the operation, its narrowings. A token
-/// narrowed below what its issuer granted may be told no for a table it
-/// reaches; it is never told yes for one it does not. A token that allows
-/// nothing is refused.
+/// `branches` ([`capability::Reads::table`]).
 fn readable<S: Storage, C: Clock>(
     session: &Session<S, C>,
     branches: &[String],
     table: &[u8],
 ) -> Result<bool, String> {
-    let holder = &session.holder;
-    for key in probes(&holder.key_prefix, &holder.columns, table) {
-        if may_read(session, branches, &key)? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-/// Keys of `table` that the issuer's `prefix` and `columns` allow: one per
-/// column, under the prefix where it lies inside the table, under the
-/// table where the table lies inside the prefix. None when the two do not
-/// meet, or the table is not text, as keys a token names are.
-pub(super) fn probes(prefix: &str, columns: &[String], table: &[u8]) -> Vec<String> {
-    let Ok(table) = std::str::from_utf8(table) else {
-        return Vec::new();
-    };
-    let root = format!("{table}/");
-    let base = if root.starts_with(prefix) {
-        root
-    } else if prefix.starts_with(&root) {
-        prefix.to_owned()
-    } else {
-        return Vec::new();
-    };
-    let separator = if base.ends_with('/') { "" } else { "/" };
-    columns
-        .iter()
-        .map(|column| format!("{base}{separator}{column}"))
-        .collect()
+    session.reads().table(branches, table).map_err(refused)
 }
 
 /// Every key is checked before anything is written, so a commit with one
@@ -597,29 +549,4 @@ fn text<'a>(arguments: &'a Value, name: &str) -> Result<&'a str, String> {
 
 pub(super) fn refused(denied: Denied) -> String {
     format!("refused: {denied}")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::probes;
-
-    #[test]
-    fn probes_lie_where_the_prefix_and_the_table_meet() {
-        let columns = ["gems".to_owned(), "x".to_owned()];
-        let cases: [(&str, &[u8], &[&str]); 8] = [
-            ("", b"pos", &["pos/gems", "pos/x"]),
-            ("po", b"pos", &["pos/gems", "pos/x"]),
-            ("pos", b"pos", &["pos/gems", "pos/x"]),
-            ("pos/", b"pos", &["pos/gems", "pos/x"]),
-            ("pos/42/", b"pos", &["pos/42/gems", "pos/42/x"]),
-            ("pos/4", b"pos", &["pos/4/gems", "pos/4/x"]),
-            ("player/42/", b"pos", &[]),
-            ("", &[0xff, 0xfe], &[]),
-        ];
-        for (prefix, table, expected) in cases {
-            assert_eq!(probes(prefix, &columns, table), expected, "{prefix:?}");
-        }
-        assert_eq!(probes("pos", &columns, b"posx"), ["posx/gems", "posx/x"]);
-        assert!(probes("po", &[], b"pos").is_empty(), "no columns, no keys");
-    }
 }

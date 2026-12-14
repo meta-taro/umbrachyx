@@ -12,8 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 
 use super::Session;
-use super::tools::probes;
-use crate::capability::{Denied, Operation, Scope};
+use crate::capability::{Denied, Operation, Scope, probes};
 use crate::log::Storage;
 use crate::store::{Clock, Decided, Decision, PendingChange, short};
 
@@ -206,12 +205,7 @@ fn tables<S: Storage, C: Clock>(session: &Session<S, C>, scope: &Scope) -> Vec<V
 /// gave no answer, whatever the token would have reached. A request of no
 /// key is otherwise out of scope, which says nothing against the token.
 fn still_valid<S: Storage, C: Clock>(session: &Session<S, C>) -> Result<(), String> {
-    match session.check(Operation::Read, &session.holder.branch, "") {
-        Err(
-            denied @ (Denied::Expired | Denied::Invalid | Denied::TooCostly | Denied::Unfinished),
-        ) => Err(refused(denied)),
-        Ok(()) | Err(Denied::OutOfScope | Denied::MainBranch) => Ok(()),
-    }
+    session.reads().still_valid().map_err(refused)
 }
 
 /// An argument is refused rather than ignored, so an agent that names a

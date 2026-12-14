@@ -23,24 +23,54 @@
 //! there: its walk has no order, a cursor does not outlive a restart,
 //! and a write that arrives from the primary during a walk can make it
 //! return a key twice or miss one.
+//!
+//! A connection that sent `AUTH` is answered for the keys its token may
+//! read. `TYPE` and `TTL` of any other are refused, in the same words
+//! whether or not the key holds a value. `SCAN` lists only keys the token
+//! may read, and its cursor counts only the keys the token is for (under
+//! its prefix, in its columns), so neither the keys of a page nor the
+//! number that names a place says how many other keys the branch holds.
+//! Finding the place still reads the entries before it.
 
 use super::resp::Reply;
+use super::session::{self, Session, no_permission};
+use crate::capability::{Denied, Reads};
 use crate::store::View;
+use crate::tree::Bytes;
 
 /// Entries one `SCAN` reads when it is not given `COUNT`, as in Redis.
 const DEFAULT_COUNT: usize = 10;
 
 /// The reply to `name`, or `None` if it is not one of these. `name` is
 /// upper case.
-pub(super) fn answer(view: &View, branch: &str, name: &str, args: &[Vec<u8>]) -> Option<Reply> {
+pub(super) fn answer(
+    view: &View,
+    branch: &str,
+    session: &Session,
+    require_auth: bool,
+    name: &str,
+    args: &[Vec<u8>],
+) -> Option<Reply> {
+    if !matches!(name, "TYPE" | "TTL" | "SCAN") {
+        return None;
+    }
+    let token = match session.reads(require_auth) {
+        Ok(token) => token,
+        Err(refused) => return Some(refused),
+    };
+    let token = token.as_ref();
+    let holds =
+        |key: &[u8]| session::may_read(token, branch, key).map(|()| view.contains(branch, key));
     Some(match (name, args) {
-        ("TYPE", [key]) => Reply::Simple(if view.contains(branch, key) {
-            "string"
-        } else {
-            "none"
-        }),
-        ("TTL", [key]) => Reply::Integer(if view.contains(branch, key) { -1 } else { -2 }),
-        ("SCAN", [cursor, options @ ..]) => scan(view, branch, cursor, options),
+        ("TYPE", [key]) => match holds(key) {
+            Ok(holds) => Reply::Simple(if holds { "string" } else { "none" }),
+            Err(refused) => refused,
+        },
+        ("TTL", [key]) => match holds(key) {
+            Ok(holds) => Reply::Integer(if holds { -1 } else { -2 }),
+            Err(refused) => refused,
+        },
+        ("SCAN", [cursor, options @ ..]) => scan(view, branch, token, cursor, options),
         ("TYPE" | "TTL" | "SCAN", _) => Reply::Error(format!(
             "ERR wrong number of arguments for '{}' command",
             name.to_ascii_lowercase()
@@ -49,7 +79,13 @@ pub(super) fn answer(view: &View, branch: &str, name: &str, args: &[Vec<u8>]) ->
     })
 }
 
-fn scan(view: &View, branch: &str, cursor: &[u8], options: &[Vec<u8>]) -> Reply {
+fn scan(
+    view: &View,
+    branch: &str,
+    token: Option<&Reads<'_>>,
+    cursor: &[u8],
+    options: &[Vec<u8>],
+) -> Reply {
     let Some(skip) = std::str::from_utf8(cursor)
         .ok()
         .and_then(|cursor| cursor.parse::<usize>().ok())
@@ -59,7 +95,13 @@ fn scan(view: &View, branch: &str, cursor: &[u8], options: &[Vec<u8>]) -> Reply 
     let Some((pattern, count)) = scan_options(options) else {
         return Reply::Error("ERR syntax error".to_owned());
     };
-    let (keys, has_more) = view.keys(branch, skip, count);
+    let (keys, has_more) = match token {
+        None => view.keys(branch, skip, count),
+        Some(token) => match keys_of(view, branch, token, skip, count) {
+            Ok(found) => found,
+            Err(denied) => return no_permission(denied),
+        },
+    };
     let next = if has_more { skip + count } else { 0 };
     let keys = keys
         .into_iter()
@@ -70,6 +112,32 @@ fn scan(view: &View, branch: &str, cursor: &[u8], options: &[Vec<u8>]) -> Reply 
         Reply::Bulk(Some(next.to_string().into_bytes())),
         Reply::Array(keys),
     ])
+}
+
+/// One page of a walk by a connection held to `token`: of the `count`
+/// keys the token is for after the first `skip` of them, the ones it may
+/// read, each asked of it here; and whether more of its keys follow.
+fn keys_of(
+    view: &View,
+    branch: &str,
+    token: &Reads<'_>,
+    skip: usize,
+    count: usize,
+) -> Result<(Vec<Bytes>, bool), Denied> {
+    token.reaches(&[branch])?;
+    let scope = token.scope()?;
+    let (keys, has_more) = view.keys_where(branch, skip, count, |key| scope.admits(key));
+    let mut readable = Vec::with_capacity(keys.len());
+    for key in keys {
+        let may_read = match std::str::from_utf8(&key) {
+            Ok(text) => token.key(&[branch], text)?,
+            Err(_) => false,
+        };
+        if may_read {
+            readable.push(key);
+        }
+    }
+    Ok((readable, has_more))
 }
 
 /// `MATCH pattern` and `COUNT n`, in either order. Anything else, such as

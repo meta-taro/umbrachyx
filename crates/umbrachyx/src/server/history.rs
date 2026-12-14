@@ -24,12 +24,20 @@
 //! The store answers on the committer's thread, after the commits sent
 //! before, so these wait behind a sync and do not suit a hot path.
 
+//!
+//! A connection that sent `AUTH` is answered what its token may read
+//! (see `scoped`). One that did not is answered everything, unless the
+//! server requires authentication, which refuses it.
+
 use serde_json::{Value, json};
 
 use super::resp::Reply;
+use super::session::Session;
 use crate::log::Engine;
 use crate::report;
 use crate::store::{CommitId, Inspect, StoreError, Writer, short};
+
+mod scoped;
 
 /// The most cells or commits in one answer. A client asks for the next
 /// cells after the last key it got.
@@ -93,11 +101,28 @@ impl Refusal {
 /// The reply to the history command `name`, or `None` if there is none by
 /// that name. `name` is upper case; `served` is the branch this server
 /// writes to.
-pub(super) fn answer(writer: &Writer, served: &str, name: &str, args: &[Vec<u8>]) -> Option<Reply> {
-    let question = match read(name, args)? {
+pub(super) fn answer(
+    writer: &Writer,
+    served: &str,
+    session: &Session,
+    require_auth: bool,
+    name: &str,
+    args: &[Vec<u8>],
+) -> Option<Reply> {
+    let question = read(name, args)?;
+    // Before the arguments are faulted: a connection that must
+    // authenticate is told that first.
+    let token = match session.reads(require_auth) {
+        Ok(token) => token,
+        Err(refused) => return Some(refused),
+    };
+    let question = match question {
         Ok(question) => question,
         Err(error) => return Some(Reply::Error(format!("ERR {error}"))),
     };
+    if let Some(token) = token {
+        return Some(scoped::answer(writer, served, &token, &question));
+    }
     let served = served.to_owned();
     Some(
         match writer.ask(move |store| ask(store, &served, &question)) {

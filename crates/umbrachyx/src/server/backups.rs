@@ -35,7 +35,7 @@ use super::resp::Reply;
 use crate::store::Writer;
 use crate::store::backup::{Backup, BackupError, DirTarget, Origin, back_up};
 
-const BACKUP: &str = "UMBRA.BACKUP";
+pub(super) const BACKUP: &str = "UMBRA.BACKUP";
 
 /// What a server that keeps a backup knows of how that goes.
 #[derive(Debug, Default)]

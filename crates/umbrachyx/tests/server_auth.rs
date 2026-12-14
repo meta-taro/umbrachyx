@@ -1,6 +1,7 @@
 //! Who a connection to the server is: `AUTH` with a capability token names
 //! the author of its writes and bounds them; without it, writes are named
-//! unauthenticated, and `require_auth` refuses them.
+//! unauthenticated, and `require_auth` refuses them and its reads. What a
+//! token may read is in `server_read_auth`.
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -219,7 +220,7 @@ fn an_unauthenticated_write_is_named_so() {
 }
 
 #[test]
-fn require_auth_refuses_unauthenticated_writes_but_not_reads() {
+fn require_auth_refuses_unauthenticated_reads_and_writes() {
     let dir = TempDir::new("require");
     let root = KeyPair::new();
     let (committer, mut client) = start(&dir, |server| {
@@ -230,8 +231,12 @@ fn require_auth_refuses_unauthenticated_writes_but_not_reads() {
         ask(&mut client, &["SET", "player/7/gems", "30"]),
         "-NOAUTH Authentication required."
     );
-    assert_eq!(ask(&mut client, &["GET", "player/7/gems"]), "$-1");
+    assert_eq!(
+        ask(&mut client, &["GET", "player/7/gems"]),
+        "-NOAUTH Authentication required."
+    );
     assert_eq!(ask(&mut client, &["AUTH", &agent_token(&root)]), "+OK");
+    assert_eq!(ask(&mut client, &["GET", "player/7/gems"]), "$-1");
     assert_eq!(ask(&mut client, &["SET", "player/7/gems", "30"]), "+OK");
 
     let view = committer.reader().view();

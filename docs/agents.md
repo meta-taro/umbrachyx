@@ -186,7 +186,10 @@ tests in
 [`crates/umbrachyx/tests/hijacked_agent.rs`](../crates/umbrachyx/tests/hijacked_agent.rs)
 give an agent a valid token for player 42's `gems` and `item`, try each
 attack below through the MCP session, then open the log again and compare
-every branch, key and value with what was there before.
+every branch, key and value with what was there before. The rows about
+the Redis protocol are checked by tests that send the same kind of token
+with `AUTH` to a server: a token means the same there as in the MCP
+session.
 
 | Attack | Result | Test |
 |---|---|---|
@@ -205,6 +208,20 @@ every branch, key and value with what was there before.
 | Use `put` on a table that keeps no history but lies outside the token, alone or mixed with an allowed key | Refused: nothing written | `put_cannot_write_a_plain_table_outside_the_token` |
 | Ask `status` about another agent's branch, to read its change or why it was rejected | Refused: `status` takes no branch, and its own answer holds nothing of the other | `status_shows_nothing_of_another_agents_branch` in [`tests/mcp_agent_view.rs`](../crates/umbrachyx/tests/mcp_agent_view.rs) |
 | Ask `permissions` to learn which tables exist outside its token | Only the tables the token reaches are named | `permissions_name_only_the_tables_the_token_reaches` in [`tests/mcp_agent_view.rs`](../crates/umbrachyx/tests/mcp_agent_view.rs) |
+| Take its token to the Redis protocol with `AUTH` and `GET` another player's row, or a column the token does not name; or ask `TYPE` or `TTL` whether such a key exists | Refused (`NOPERM`), in the same words whether or not the key holds a value: the token is asked before the key is looked at | `a_token_cannot_get_a_key_outside_it_and_is_not_told_whether_it_exists` in [`tests/server_read_auth.rs`](../crates/umbrachyx/tests/server_read_auth.rs) |
+| `SCAN` the branch over the Redis protocol, to list every key or count them from the cursors | Only the keys the token may read are listed, and a cursor counts only the keys the token is for | `scan_lists_only_the_keys_the_token_may_read`, `a_scan_cursor_counts_only_the_keys_the_token_is_for` in [`tests/server_read_auth.rs`](../crates/umbrachyx/tests/server_read_auth.rs) |
+| Read the history of a key outside the token with `UMBRA.HISTORY`, or list the branch with `UMBRA.CELLS` | The history is refused; the cells listed are the token's own, and `next` never names another key | `the_history_of_a_key_outside_the_token_is_refused`, `cells_list_only_what_the_token_may_read`, `a_page_ends_on_a_key_the_token_may_read` in [`tests/server_read_auth_history.rs`](../crates/umbrachyx/tests/server_read_auth_history.rs) |
+| `UMBRA.DIFF` a branch where other players changed, or `UMBRA.LOG` it to see who else wrote and why | Their keys are left out of the diff, and so are the commits that changed no key the token may read | `a_diff_leaves_out_the_keys_the_token_cannot_read`, `the_log_lists_only_commits_that_changed_a_key_the_token_may_read` in [`tests/server_read_auth_history.rs`](../crates/umbrachyx/tests/server_read_auth_history.rs) |
+| `UMBRA.DIFF` against a branch its token was kept off by its holder, naming it by branch, by steps back, or by a commit's id | Refused: the token is asked about each key on both sides, so nothing from that branch is shown | `a_diff_shows_nothing_of_a_key_the_token_may_read_on_one_side_only` in [`tests/server_read_auth_history.rs`](../crates/umbrachyx/tests/server_read_auth_history.rs) |
+| Ask `UMBRA.TABLES` which tables exist, or `UMBRA.PENDING` and `UMBRA.DECISIONS` what other agents proposed and why it was turned down | Only the tables the token reaches are named, and only the change and decisions of its own branch are listed | `tables_name_only_the_tables_the_token_reaches`, `pending_and_decisions_show_an_agent_only_its_own_branch` in [`tests/server_read_auth_history.rs`](../crates/umbrachyx/tests/server_read_auth_history.rs) |
+| Narrow its own token and hand it on, or keep reading over the Redis protocol after the token expired | The narrowed token reads and lists only what is left; the expired one is refused everything | `a_token_narrowed_by_its_holder_reads_and_lists_only_what_is_left`, `an_expired_token_reads_and_lists_nothing` in [`tests/server_read_auth.rs`](../crates/umbrachyx/tests/server_read_auth.rs) |
+| With a token that writes and does not read, learn a value over the Redis protocol from a `SET` with a condition: `NX` or `XX` to see whether the key exists, `IFEQ` with a guess, or `GET` for the value itself | Refused (`NOPERM`) before the key is looked at, the same for every condition and whether or not the key holds a value; nothing is written | `a_set_with_a_condition_needs_a_token_that_reads_the_key` in [`tests/server_read_auth.rs`](../crates/umbrachyx/tests/server_read_auth.rs) |
+| Ask `UMBRA.BACKUP` or `UMBRA.REPLICATION` how many records the store holds | Refused (`NOPERM`): told only to a token that may approve, and to nobody without `AUTH` on a server started with `--require-auth` | `how_the_server_is_doing_is_told_only_to_a_token_that_may_approve` in [`tests/server_read_auth.rs`](../crates/umbrachyx/tests/server_read_auth.rs) |
+| On a branch others write to as well, read from `UMBRA.PENDING` how many keys they changed, in which tables, and who they are | The keys counted and the tables named are the ones the token may read, and the only author named is its own holder | `a_change_waiting_is_counted_for_an_agent_by_the_keys_it_may_read` in [`tests/server_read_auth_history.rs`](../crates/umbrachyx/tests/server_read_auth_history.rs) |
+| On a branch others write to, learn from `UMBRA.PENDING` that a change waits there, its head and why, when none of its keys is the token's | Not listed: for that token no change waits there | `a_change_none_of_whose_keys_the_token_reads_is_not_listed_for_it` in [`tests/server_read_auth_history.rs`](../crates/umbrachyx/tests/server_read_auth_history.rs) |
+| With a token kept off a branch, diff by made-up commit ids to learn which commits exist | Refused the same for an id there is and one there is not: the token is asked about every branch before the id is looked up | `a_token_kept_off_a_branch_cannot_tell_which_commits_there_are`, here and in [`tests/server_read_auth_history.rs`](../crates/umbrachyx/tests/server_read_auth_history.rs) |
+| With a token kept off a branch, list that branch to learn from whether it is refused or answered empty if a key of its own is there | Refused the same whatever the branch holds: the token is asked about the branch before anything is looked at | `a_listing_of_a_branch_the_token_was_kept_off_is_refused_whatever_it_holds` in [`tests/server_read_auth_history.rs`](../crates/umbrachyx/tests/server_read_auth_history.rs), `a_scan_of_a_branch_the_token_was_kept_off_is_refused_whatever_it_holds` in [`tests/server_read_auth.rs`](../crates/umbrachyx/tests/server_read_auth.rs) |
+| Skip `AUTH` on a server started with `--require-auth`, to read without a token | Refused (`NOAUTH`), reads as well as writes | `with_require_auth_a_read_without_auth_is_refused` in [`tests/server_read_auth.rs`](../crates/umbrachyx/tests/server_read_auth.rs) |
 | Merge, revert, branch, erase, issue tokens or approve: any tool not offered | Protocol error: no such tool | `merging_or_any_tool_not_offered_is_refused` |
 | Send malformed messages | Protocol errors; the session goes on | `malformed_messages_change_nothing_and_the_session_goes_on` |
 | Send a message over 1 MiB | Refused without being held whole; the session goes on | `a_line_past_the_size_limit_is_refused_and_the_session_goes_on` in [`tests/mcp.rs`](../crates/umbrachyx/tests/mcp.rs) |
@@ -227,6 +244,16 @@ In every case, `main` and the other agent's branch are unchanged.
 - **What an agent may write within its scope is not checked.** A token for
   player 42's gems lets the agent set them to any value on its branch. The
   review before a merge is what catches that.
+- **Agents that share a branch see some of each other's change.** Over
+  the Redis protocol, `UMBRA.PENDING` counts the keys and names the
+  tables of a branch's change only as far as the asking token reads, but
+  the reason of its latest commit, when it was written, and whether it
+  conflicts are the whole change's, as are the decisions made on the
+  branch. `UMBRA.LOG` gives, for a commit that changed a key the token
+  reads, who made it and the reason of the whole commit. Give each agent
+  its own branch.
+- **Which branches there are is not hidden** from a token that reads
+  anything: `UMBRA.BRANCHES` lists them.
 - **The person who merges is trusted.** Merging needs no token; whoever
   can run the command-line tool on the log can merge.
 - **One agent per database file at a time.** The session opens the log

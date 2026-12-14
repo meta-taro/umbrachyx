@@ -5,7 +5,7 @@
 //! so they go where a person can review them before merging. Each `SET` is
 //! a commit, acknowledged once durable. Its author is the holder of the
 //! capability token the connection sent with `AUTH`, which also bounds what
-//! it may write, or `unauthenticated` (see `session`). Reads come from the
+//! it may write and read, or `unauthenticated` (see `session`). Reads come from the
 //! latest view the committer published, so a client reads back what it has
 //! written.
 //!
@@ -13,9 +13,12 @@
 //! branch (see `keys`), and commands named `UMBRA.` read the history of any
 //! branch and the tables declared (see `history`).
 //!
-//! Reads need no token, and writes without one are taken unless the server
-//! requires authentication, so a server should listen only on this machine,
-//! or where the network itself decides who reaches the port.
+//! A connection that sent `AUTH` reads what its token may read: every
+//! read asks the token, key by key, as the MCP session does. Without
+//! `AUTH` a connection reads everything and its writes are taken, unless
+//! the server requires authentication, which refuses both. Nothing on a
+//! connection is encrypted, so a server should listen only on this
+//! machine, or where the network itself decides who reaches the port.
 //!
 //! The server can keep a backup of the store up to date as it serves, in
 //! a place named by whoever starts it (see `backups`).
@@ -31,7 +34,9 @@
 //!
 //! `SET key value NX`, `XX` and `IFEQ comparison-value` set the key
 //! only if it holds nothing, a value, or the comparison value when the
-//! write is applied (see `set`).
+//! write is applied (see `set`). Whether it was set says what the key
+//! held, so from a connection that sent `AUTH` such a `SET` needs a token
+//! that reads the key as well as writes it.
 
 use std::fmt;
 use std::io::Write;
@@ -110,7 +115,8 @@ pub struct Server {
     max_connections: usize,
     /// The database's root public key, which `AUTH` checks tokens against.
     public_key: Option<PublicKey>,
-    /// Refuse writes from connections that have not authenticated.
+    /// Refuse reads and writes from connections that have not
+    /// authenticated.
     require_auth: bool,
     /// Threads serving connections.
     loops: usize,
@@ -187,7 +193,7 @@ impl Server {
         }
     }
 
-    /// Whether a connection must `AUTH` before it may write.
+    /// Whether a connection must `AUTH` before it may read or write.
     pub fn require_auth(self, require_auth: bool) -> Self {
         Self {
             require_auth,
@@ -327,11 +333,23 @@ impl Server {
         Some(Step::Reply(match (name.as_str(), args) {
             ("PING", []) => Reply::Simple("PONG"),
             ("PING", [message]) => Reply::Bulk(Some(message.clone())),
-            ("GET", [key]) => Reply::Bulk(self.reader.view().get_once(&self.branch, key)),
+            ("GET", [key]) => match session.may_read(&self.branch, key, self.require_auth) {
+                Ok(()) => Reply::Bulk(self.reader.view().get_once(&self.branch, key)),
+                Err(refused) => refused,
+            },
             ("AUTH", args) => session.authenticate(self.public_key, args),
             ("SET", [key, value, options @ ..]) => {
+                // A condition, or `GET`, reads the key: whether the write
+                // is made says what the key holds. So such a `SET` needs a
+                // token that reads the key too, asked before the key is
+                // looked at.
+                let reads = !options.is_empty();
                 let asked = session
                     .may_write(&self.branch, key, self.require_auth)
+                    .and_then(|()| match reads {
+                        true => session.may_read(&self.branch, key, self.require_auth),
+                        false => Ok(()),
+                    })
                     .and_then(|()| set::Condition::parse(options));
                 match asked {
                     Ok(None) => return Some(self.set(key, value, session)),
@@ -346,17 +364,39 @@ impl Server {
                 name.to_ascii_lowercase()
             )),
             _ => {
-                if let Some(reply) =
-                    review::answer(&self.writer, session, self.public_key, &name, args)
-                {
+                let require_auth = self.require_auth;
+                if let Some(reply) = review::answer(
+                    &self.writer,
+                    session,
+                    self.public_key,
+                    require_auth,
+                    &name,
+                    args,
+                ) {
                     return Some(Step::Reply(reply));
                 }
                 let view = self.reader.view();
-                if let Some(reply) = keys::answer(&view, &self.branch, &name, args) {
+                if let Some(reply) =
+                    keys::answer(&view, &self.branch, session, require_auth, &name, args)
+                {
                     return Some(Step::Reply(reply));
                 }
-                if let Some(reply) = history::answer(&self.writer, &self.branch, &name, args) {
+                if let Some(reply) = history::answer(
+                    &self.writer,
+                    &self.branch,
+                    session,
+                    require_auth,
+                    &name,
+                    args,
+                ) {
                     return Some(Step::Reply(reply));
+                }
+                // How the backup and the replicas are doing counts every
+                // record of the store.
+                if matches!(name.as_str(), backups::BACKUP | replication::REPLICATION)
+                    && let Err(refused) = session.may_ask_how_the_server_does(require_auth)
+                {
+                    return Some(Step::Reply(refused));
                 }
                 if let Some(reply) =
                     backups::reply(&self.writer, self.backing_up.as_ref(), &name, args)
