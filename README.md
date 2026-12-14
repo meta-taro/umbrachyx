@@ -240,8 +240,8 @@ $ valkey-cli -p 6380 umbra.history app player/42/gems
 - **Clients write to a branch**, `app` unless `-e UMBRACHYX_BRANCH=<name>`
   says otherwise, made from `main` on the first start.
 - **Options for `serve` go after the image**, for instance
-  `umbrachyx serve --public-key ed25519/… --require-auth` to take writes
-  only from connections that `AUTH` with a token.
+  `umbrachyx serve --public-key ed25519/… --require-auth` to answer reads
+  and take writes only from connections that `AUTH` with a token.
 
 Umbrachyx is meant to read and write at memory speed. Behind every value sits
 its full history: when it changed, from what, to what, who changed it, why,

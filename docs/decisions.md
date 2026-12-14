@@ -1183,9 +1183,72 @@ checker to hold the shared secret that mints tokens.
   `WRONGPASS`. A check that did not finish is `TRYAGAIN`, since `NOPERM`
   tells a client the same request will be refused again. A connection without `AUTH` writes as
   `unauthenticated`; `serve --require-auth` refuses its writes
-  (`NOAUTH`), and reads stay open either way.
+  (`NOAUTH`), and its reads too (next).
+- **Reads over the Redis protocol ask the token too.** A connection that
+  sent `AUTH` is answered what its token may read, decided by the code
+  the MCP session's reads go through. A token narrowed for an agent has
+  to mean the same over both: until now `AUTH` bound only the writes, so
+  the same token, sent to the server's port instead, read every key and
+  its history, and the narrowing guarded nothing against whoever held
+  it.
+  - **One key is refused, a listing leaves out.** `GET`, `TYPE`, `TTL`
+    and `UMBRA.HISTORY` of a key the token cannot read are `NOPERM`,
+    as a write is, in the same words whether or not the key holds a
+    value: the token is asked before the key is looked at. `SCAN` and
+    `UMBRA.CELLS` list only keys the token may read. `UMBRA.DIFF` asks
+    about each key on both of its sides, as the MCP session's `diff`
+    does, and leaves out the others. `UMBRA.LOG` lists the commits that
+    changed a key the token may read on that branch, which are the ones
+    the history of such a key would show. `UMBRA.TABLES` and
+    `omitted_tables` name only tables the token reaches.
+    `UMBRA.PENDING` and `UMBRA.DECISIONS` show a token that may approve
+    everything, since a person who decides needs the list to decide
+    from, and any other token only its own branch's, as the MCP
+    session's `status` does. A token that allows nothing at all, such
+    as an expired one, is refused rather than answered an empty list.
+  - **What says how much there is leaves the rest out too.** A `SCAN`
+    cursor counts only the keys the token is for (under its prefix, in
+    its columns), `next` of `UMBRA.CELLS` is a key the token may read,
+    and `more` of `UMBRA.DIFF` says another such key follows; a cursor
+    that counted every entry would tell a token for one player how many
+    keys lie before that player's.
+  - **Not hidden**: which branches there are (`UMBRA.BRANCHES`; a token
+    reads by branch, and what it reads of each is asked key by key);
+    whether a branch has more commits than the page `UMBRA.LOG` looked
+    at; from a token that may approve, the tables and key counts of
+    every change waiting; how long an answer takes; and
+    `UMBRA.BACKUP` and `UMBRA.REPLICATION`, which say how the server is
+    doing and hold no key or value. A token to which its holder
+    appended a check of a shape `umbrachyx token narrow` does not write
+    is asked that check for every key shown, but a `SCAN` cursor still
+    counts the keys under its prefix and columns that the check
+    refuses.
+  - **Without `AUTH` nothing changes** unless the server was started
+    with `--require-auth`: a connection reads everything, which is what
+    a viewer on the same machine and the benchmarks do. With
+    `--require-auth` its reads are now refused (`NOAUTH`) as its writes
+    were; `PING` and `AUTH` are answered, and so are `UMBRA.BACKUP` and
+    `UMBRA.REPLICATION`. Replicas are fed on their own port, which this
+    does not touch.
+  - **The cost** is one check of the token, about 20 µs, for each key
+    asked or shown, and nothing that could be measured for a connection
+    without `AUTH`, whose read first looks whether the connection holds
+    a token. On a laptop (Apple M4, four threads serving), 50 clients
+    sending 16 `GET`s at a time over a million keys got 2.02 million a
+    second before and 1.99 million after, the medians of 18 rows each;
+    rows of both fell to 1.5 million while the laptop did other work.
+    With `AUTH` they got 222,000 a second, where they had got 1.98
+    million while the token was not asked: 18 µs of a serving thread
+    for each `GET`
+    ([`bench/results/2026-12-14-reads-ask-the-token/`](../bench/results/2026-12-14-reads-ask-the-token/)).
+    An authenticated `SET` has paid the same check since `AUTH` was
+    added. Keeping a token's decisions between requests, which would
+    make this cheaper, is not built. The checks of a listing are made
+    on the thread that serves the connection, not the one that writes
+    commits, and only for keys the token is for: a token for one player
+    does not walk a branch of millions.
 - **It listens only on 127.0.0.1 unless told otherwise**, because reads
-  need no token and writes need one only with `--require-auth`. `serve
+  and writes need a token only with `--require-auth`. `serve
   --bind <address>` listens on another of the machine's addresses, for a
   container (whose own 127.0.0.1 the host cannot reach) and for machines
   on a private network. It is off unless asked for, and the server says
@@ -1193,7 +1256,8 @@ checker to hold the shared secret that mints tokens.
   value and its history, and nothing on the connection is encrypted.
   Requiring `--require-auth` with it was considered and left out, since
   it would guard the writes and leave the reads as open as before, and
-  look safer than it is. Until reads take a token and the connection is
+  look safer than it is. (`--require-auth` has guarded the reads too
+  since; the connection is still not encrypted.) Until the connection is
   encrypted, the port belongs behind something that decides who reaches
   it: a container's port published to the host's 127.0.0.1, or a
   firewall rule between named machines.
@@ -1706,8 +1770,8 @@ for it is the gate for the first public release, with the speed work.
 - **A connection that has not authenticated** reads as before and may
   `SET` on the served branch, recorded with `unauthenticated` as who
   rather than an empty name; it may not approve or reject.
-  `serve --require-auth` refuses its writes as well; the default stays as
-  it is for now.
+  `serve --require-auth` refuses its reads and writes as well; the default
+  stays as it is for now.
 - **This is the one way a server writes to `main`.** The server still
   serves one branch for `SET`; `APPROVE` writes a merge to `main` and
   nothing else, and only for a token that may approve.

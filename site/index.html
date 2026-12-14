@@ -649,8 +649,9 @@ $ valkey-cli -p 6380 umbra.history app player/42/gems
         >
         <ul>
           <li>
-            <b>Publish the port to <code>127.0.0.1</code> only</b>, as above. Reads need no
-            token yet, and nothing on the connection is encrypted.
+            <b>Publish the port to <code>127.0.0.1</code> only</b>, as above. Without
+            <code>--require-auth</code> reads need no token, and nothing on the connection is
+            encrypted.
           </li>
           <li>
             To try branches, diffs and approval from the command line, see
@@ -722,7 +723,8 @@ $ valkey-cli -p 6380 umbra.history app player/42/gems
             stops and says why; what it acknowledged is kept.
           </li>
           <li>
-            <b>It is not ready to be used over a network.</b> Reads need no token, and
+            <b>It is not ready to be used over a network.</b> Reads need no token unless the
+            server is started with <code>--require-auth</code>, and
             nothing between a client and the server is encrypted (TLS is only between a server
             and its followers). Use it on one machine, or inside a network you trust.
           </li>

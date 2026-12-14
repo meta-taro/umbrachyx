@@ -1,14 +1,13 @@
 //! Who is on the other end of a connection. `AUTH` with a capability token
 //! makes it the token's holder: the author of its writes, which the token
-//! bounds. Without it, a connection reads and, unless the server requires
-//! authentication, writes as `unauthenticated`.
-
-use std::time::SystemTime;
+//! bounds, as it bounds what the connection reads. Without it, unless the
+//! server requires authentication, a connection reads everything and
+//! writes as `unauthenticated`.
 
 use biscuit_auth::PublicKey;
 
 use super::resp::Reply;
-use crate::capability::{self, Denied, Holder, Operation, Request, Verified};
+use crate::capability::{self, Denied, Holder, Operation, Reads, Verified};
 use crate::store::Provenance;
 
 /// The author recorded for a write from a connection without `AUTH`.
@@ -63,25 +62,33 @@ impl Session {
         key: &[u8],
         require_auth: bool,
     ) -> Result<(), Reply> {
-        let Some((token, holder)) = &self.token else {
-            return if require_auth {
-                Err(Reply::Error("NOAUTH Authentication required.".to_owned()))
-            } else {
-                Ok(())
-            };
-        };
-        let key = std::str::from_utf8(key).map_err(|_| no_permission(Denied::OutOfScope))?;
-        let column = key.rsplit('/').next().unwrap_or(key);
-        token
-            .authorize(&Request {
-                operation: Operation::Write,
-                branch,
-                key,
-                column,
-                purpose: &holder.purpose,
-                now: SystemTime::now(),
-            })
-            .map_err(no_permission)
+        match self.reads(require_auth)? {
+            Some(token) => allowed(&token, Operation::Write, branch, key),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether this connection may read `key` on `branch`, decided as a
+    /// write is. The refusal is the same whether or not the key holds a
+    /// value: the token is asked before the key is looked at.
+    pub(super) fn may_read(
+        &self,
+        branch: &str,
+        key: &[u8],
+        require_auth: bool,
+    ) -> Result<(), Reply> {
+        may_read(self.reads(require_auth)?.as_ref(), branch, key)
+    }
+
+    /// What this connection's requests are held to: its token, if it
+    /// sent `AUTH`. Without one it is held to nothing, unless the server
+    /// requires authentication, which refuses it.
+    pub(super) fn reads(&self, require_auth: bool) -> Result<Option<Reads<'_>>, Reply> {
+        match &self.token {
+            Some((token, holder)) => Ok(Some(Reads::new(token, holder))),
+            None if require_auth => Err(no_auth()),
+            None => Ok(None),
+        }
     }
 
     /// The token this connection authenticated with, and its holder.
@@ -101,6 +108,27 @@ impl Session {
             approved_by: None,
         }
     }
+}
+
+/// Whether `key` may be read on `branch` by a connection held to
+/// `token`, or to nothing.
+pub(super) fn may_read(token: Option<&Reads<'_>>, branch: &str, key: &[u8]) -> Result<(), Reply> {
+    match token {
+        Some(token) => allowed(token, Operation::Read, branch, key),
+        None => Ok(()),
+    }
+}
+
+/// Asks the token about one key. Keys a token names are text.
+fn allowed(token: &Reads<'_>, operation: Operation, branch: &str, key: &[u8]) -> Result<(), Reply> {
+    let key = std::str::from_utf8(key).map_err(|_| no_permission(Denied::OutOfScope))?;
+    token.check(operation, branch, key).map_err(no_permission)
+}
+
+/// What a connection without `AUTH` is answered where the server
+/// requires it. The words are Redis's, which clients know.
+pub(super) fn no_auth() -> Reply {
+    Reply::Error("NOAUTH Authentication required.".to_owned())
 }
 
 fn wrong_pass() -> Reply {

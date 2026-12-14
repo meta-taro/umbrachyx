@@ -71,7 +71,7 @@ use tables::{Refusal, Tables};
 
 pub use approvals::{Approved, PendingChange};
 pub use committer::{Committer, HeldEarly, Pending, PendingPut, Reader, Writer};
-pub use inspect::{Inspect, Review};
+pub use inspect::{Inspect, Review, Walk};
 pub use merge::{Conflict, Merged, Reverted, ValueChange};
 pub use view::View;
 

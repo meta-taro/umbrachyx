@@ -62,6 +62,11 @@ is served at `/umbrachyx/llms.txt` rather than at the domain root.
   it, and otherwise the value that was already there. `SET key value XX`
   is the opposite: it writes only if the key already holds a value.
   `NX`, `XX` and `IFEQ` cannot be combined, and `XX` does not take `GET`.
+- Over the Redis protocol, after `AUTH <token>` your reads are held to
+  your token as your MCP tools are: `GET`, `TYPE`, `TTL` and
+  `UMBRA.HISTORY` of a key outside it are refused, and `SCAN`,
+  `UMBRA.CELLS`, `UMBRA.DIFF`, `UMBRA.LOG`, `UMBRA.TABLES`,
+  `UMBRA.PENDING` and `UMBRA.DECISIONS` leave out what it does not reach.
 - Over the Redis protocol, refusals say why in their first word: `NOAUTH`
   (no token), `NOPERM` (outside the token), `WRONGPASS` (bad token),
   `NOTWAITING` (nothing to decide there), `CONFLICT` (followed by the keys).
@@ -82,8 +87,8 @@ Use it when the questions are "who changed this, why, who approved it",
 signs off", and the data fits in memory on one machine.
 
 Do not use it when you need: more than one node that takes writes, data
-larger than memory, access over an untrusted network (reads need no token;
-no TLS for clients), SQL, range reads or secondary indexes, or many clients
+larger than memory, access over an untrusted network (reads need a token only where the
+server requires one; no TLS for clients), SQL, range reads or secondary indexes, or many clients
 writing at once as fast as Valkey. Version 0.3.0 has `umbrachyx backup` and
 `restore`, a backup kept while the server runs, and read-only replicas on
 other machines; all of them still for trials. Memory per overwrite is about

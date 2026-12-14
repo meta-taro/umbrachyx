@@ -1,7 +1,12 @@
 //! A person deciding about the changes waiting, for a viewer: list them,
 //! approve one into `main`, or reject it.
 //!
-//! `UMBRA.PENDING` reads, so any connection may ask. Each change is one
+//! `UMBRA.PENDING` and `UMBRA.DECISIONS` read. A connection that sent no
+//! `AUTH` is shown every change and decision, unless the server requires
+//! authentication, which refuses it. One that did is shown them all if
+//! its token may approve, since a person who decides needs the list to
+//! decide from, and otherwise only those of its token's own branch, as
+//! the MCP session's `status` shows an agent. Each change is one
 //! element, a flat array of field names and values, which a viewer that
 //! draws Redis replies as tables shows without converting. It counts every
 //! key the change touches (`keys`) but names only the hundred tables with
@@ -23,10 +28,11 @@ use biscuit_auth::PublicKey;
 
 use super::MAX_PAGE;
 use super::resp::Reply;
-use super::session::{Session, no_permission};
+use super::session::{Session, no_auth, no_permission};
 use crate::capability::{Operation, Request};
 use crate::store::{
-    Approved, CommitId, Decided, MAIN_BRANCH, PendingChange, Provenance, StoreError, Writer, hex,
+    Approved, CommitId, Decided, Decision as Made, Inspect, MAIN_BRANCH, PendingChange, Provenance,
+    StoreError, Writer, hex,
 };
 
 /// Decisions listed when no number is asked for.
@@ -45,18 +51,14 @@ pub(super) fn answer(
     writer: &Writer,
     session: &Session,
     root: Option<PublicKey>,
+    require_auth: bool,
     name: &str,
     args: &[Vec<u8>],
 ) -> Option<Reply> {
     Some(match (name, args) {
-        ("UMBRA.PENDING", []) => pending(writer),
-        ("UMBRA.DECISIONS", []) => decisions(writer, DEFAULT_DECISIONS),
-        ("UMBRA.DECISIONS", [limit]) => match std::str::from_utf8(limit)
-            .ok()
-            .and_then(|limit| limit.parse::<usize>().ok())
-        {
-            Some(limit) => decisions(writer, limit.min(MAX_PAGE)),
-            None => Reply::Error("ERR the number of decisions is not a number".to_owned()),
+        ("UMBRA.PENDING" | "UMBRA.DECISIONS", _) => match Shown::to(session, require_auth) {
+            Ok(shown) => listed(writer, &shown, name, args),
+            Err(refused) => refused,
         },
         ("UMBRA.APPROVE", [branch, head, reason]) => decide(
             writer,
@@ -76,14 +78,66 @@ pub(super) fn answer(
             reason,
             Decision::Reject,
         ),
-        ("UMBRA.PENDING" | "UMBRA.APPROVE" | "UMBRA.REJECT" | "UMBRA.DECISIONS", _) => {
-            Reply::Error(format!(
-                "ERR wrong number of arguments for '{}' command",
-                name.to_ascii_lowercase()
-            ))
-        }
+        ("UMBRA.APPROVE" | "UMBRA.REJECT", _) => wrong_arguments(name),
         _ => return None,
     })
+}
+
+fn wrong_arguments(name: &str) -> Reply {
+    Reply::Error(format!(
+        "ERR wrong number of arguments for '{}' command",
+        name.to_ascii_lowercase()
+    ))
+}
+
+/// The changes waiting or the decisions made, those `shown`.
+fn listed(writer: &Writer, shown: &Shown, name: &str, args: &[Vec<u8>]) -> Reply {
+    match (name, args) {
+        ("UMBRA.PENDING", []) => pending(writer, shown),
+        ("UMBRA.DECISIONS", []) => decisions(writer, DEFAULT_DECISIONS, shown),
+        ("UMBRA.DECISIONS", [limit]) => match std::str::from_utf8(limit)
+            .ok()
+            .and_then(|limit| limit.parse::<usize>().ok())
+        {
+            Some(limit) => decisions(writer, limit.min(MAX_PAGE), shown),
+            None => Reply::Error("ERR the number of decisions is not a number".to_owned()),
+        },
+        _ => wrong_arguments(name),
+    }
+}
+
+/// Which changes and decisions a connection is shown.
+enum Shown {
+    All,
+    /// Those of one branch: the one its token writes to.
+    Branch(String),
+}
+
+impl Shown {
+    fn to(session: &Session, require_auth: bool) -> Result<Self, Reply> {
+        let Some(token) = session.reads(require_auth)? else {
+            return Ok(Self::All);
+        };
+        let scope = token.scope().map_err(no_permission)?;
+        // Asked of the token, about a key it is for: what it says of
+        // itself decides nothing.
+        let approves = scope
+            .key_prefix
+            .as_deref()
+            .is_some_and(|prefix| token.check(Operation::Approve, MAIN_BRANCH, prefix).is_ok());
+        Ok(if approves {
+            Self::All
+        } else {
+            Self::Branch(token.holder().branch.clone())
+        })
+    }
+
+    fn includes(&self, branch: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Branch(own) => own == branch,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -92,19 +146,36 @@ enum Decision {
     Reject,
 }
 
-fn pending(writer: &Writer) -> Reply {
+fn pending(writer: &Writer, shown: &Shown) -> Reply {
     match writer.ask(|store| store.keeps_history().then(|| store.pending())) {
         Ok(None) => Reply::Error(CURRENT_VALUES_ONLY.to_owned()),
-        Ok(Some(Ok(changes))) => Reply::Array(changes.iter().map(element).collect()),
+        Ok(Some(Ok(changes))) => Reply::Array(
+            changes
+                .iter()
+                .filter(|change| shown.includes(&change.branch))
+                .map(element)
+                .collect(),
+        ),
         Ok(Some(Err(error))) => Reply::Error(format!("ERR {error}")),
         Err(error) => Reply::Error(format!("ERR {error}")),
     }
 }
 
 /// The newest decisions, each one flat array of field names and values.
-fn decisions(writer: &Writer, limit: usize) -> Reply {
+fn decisions(writer: &Writer, limit: usize, shown: &Shown) -> Reply {
     let bulk = |text: &str| Reply::Bulk(Some(text.as_bytes().to_vec()));
-    match writer.ask(move |store| store.keeps_history().then(|| store.decisions(limit))) {
+    let newest = |store: &dyn Inspect| -> Vec<Made> {
+        match shown {
+            Shown::All => store.decisions(limit),
+            Shown::Branch(_) => store
+                .decisions(usize::MAX)
+                .into_iter()
+                .filter(|decision| shown.includes(&decision.branch))
+                .take(limit)
+                .collect(),
+        }
+    };
+    match writer.ask(|store| store.keeps_history().then(|| newest(store))) {
         Ok(None) => Reply::Error(CURRENT_VALUES_ONLY.to_owned()),
         Ok(Some(decisions)) => Reply::Array(
             decisions
@@ -208,7 +279,7 @@ fn decide(
     decision: Decision,
 ) -> Reply {
     let (Some((token, holder)), Some(_)) = (session.token(), root) else {
-        return Reply::Error("NOAUTH Authentication required.".to_owned());
+        return no_auth();
     };
     let branch = String::from_utf8_lossy(branch).into_owned();
     let reason = String::from_utf8_lossy(reason).into_owned();

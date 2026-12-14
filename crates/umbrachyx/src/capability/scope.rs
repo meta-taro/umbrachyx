@@ -78,6 +78,23 @@ impl Verified {
 }
 
 impl Scope {
+    /// Whether `key` lies where this token's keys do: under its prefix,
+    /// in one of its columns, text, and the token reads at all. Cheap, for
+    /// passing over the keys of a listing that are not the token's. It
+    /// decides nothing: a key it admits is shown only if
+    /// [`Verified::authorize`] allows it, and one it does not admit that
+    /// call would refuse too, since every limit here is one the token
+    /// carries.
+    pub fn admits(&self, key: &[u8]) -> bool {
+        let (Some(prefix), Ok(key)) = (&self.key_prefix, std::str::from_utf8(key)) else {
+            return false;
+        };
+        let column = key.rsplit('/').next().unwrap_or(key);
+        self.operations.contains(&Operation::Read)
+            && key.starts_with(prefix.as_str())
+            && self.columns.iter().any(|allowed| allowed == column)
+    }
+
     fn apply(&mut self, limit: Limit) {
         match limit {
             Limit::Expires(seconds) => {
@@ -218,6 +235,44 @@ mod tests {
             .expect("after 1970")
             .as_secs();
         UNIX_EPOCH + Duration::from_secs(seconds)
+    }
+
+    #[test]
+    fn a_scope_admits_the_keys_under_its_prefix_in_its_columns() {
+        let root = KeyPair::new();
+        let token =
+            issue(&root, &grant(&[Operation::Read], SystemTime::now() + HOUR)).expect("issues");
+        let verified = |token: &[u8]| Verified::new(token, root.public()).expect("verifies");
+        let narrowed = |narrowing: &Narrowing<'_>| {
+            let token = narrow(&token, root.public(), narrowing).expect("narrows");
+            verified(&token).scope().expect("reads")
+        };
+
+        let scope = verified(&token).scope().expect("reads");
+        let one_column = narrowed(&Narrowing {
+            column: Some("gems"),
+            ..Narrowing::default()
+        });
+        let writes_only = narrowed(&Narrowing {
+            operation: Some(Operation::Write),
+            ..Narrowing::default()
+        });
+        let nowhere = narrowed(&Narrowing {
+            key_prefix: Some("player/7/"),
+            ..Narrowing::default()
+        });
+
+        assert!(scope.admits(b"player/42/gems"));
+        assert!(scope.admits(b"player/42/bag/item"));
+        assert!(!scope.admits(b"player/42/email"));
+        assert!(!scope.admits(b"player/420/gems"));
+        assert!(!scope.admits(b"player/42"));
+        assert!(!scope.admits(&[b'p', 0xff, b'/', b'g']));
+        assert!(one_column.admits(b"player/42/gems"));
+        assert!(!one_column.admits(b"player/42/item"));
+        assert!(!writes_only.admits(b"player/42/gems"));
+        assert!(!nowhere.admits(b"player/42/gems"));
+        assert!(!nowhere.admits(b"player/7/gems"));
     }
 
     #[test]

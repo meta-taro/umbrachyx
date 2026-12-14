@@ -107,10 +107,12 @@ usage: umbrachyx <command> ...   (log file: $UMBRACHYX_DB, default umbrachyx.log
                               SCAN, TYPE, TTL, and UMBRA.* to read history.
                               --bind listens on another address of this
                               machine, such as 0.0.0.0 inside a container;
-                              reads need no token and nothing is encrypted,
-                              so only where the network itself is trusted.
+                              nothing is encrypted, so only where the
+                              network itself is trusted.
                               With a public key, AUTH <token> names who
-                              writes; --require-auth refuses writes without it.
+                              writes and holds the connection's reads and
+                              writes to the token; --require-auth refuses
+                              reads and writes without it.
                               --threads is how many threads serve connections
                               (one more writes); by default one for every two
                               processors, four at most.
@@ -682,7 +684,7 @@ fn listen_address(args: &Args) -> Result<IpAddr, String> {
 /// Serves one branch until stopped, only on this machine unless `--bind`
 /// says otherwise. With a public
 /// key, connections may `AUTH` with a capability token; with
-/// `--require-auth`, only those may write.
+/// `--require-auth`, only those may read or write.
 fn serve(mut store: FileStore, args: &Args) -> Result<ExitCode, String> {
     let [branch] = args.exactly()?;
     let port: u16 = match args.options.get("port") {
