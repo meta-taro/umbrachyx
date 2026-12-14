@@ -33,6 +33,8 @@
   45,076–46,926; from 64 they did not move beyond what the runs differ
   by, 110,132–123,839 and 120,120–122,624
   (`bench/results/2026-12-11-a-new-key-costs-the-tree-less/`).
+  On an x86 CI runner with 4 processors the tree thread's time fell
+  the same way and the rate did not move from 8 clients or from 64.
   Not measured on the release machines yet. The tree's shape and
   hashes are unchanged.
 - **The MCP `history` and `diff` tools answer a page at a time.** An

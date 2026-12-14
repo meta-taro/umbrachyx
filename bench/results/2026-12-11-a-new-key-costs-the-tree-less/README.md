@@ -18,6 +18,13 @@ the leaf rebuilt around the key its room at once (`docs/decisions.md`,
   so each side was measured in turn and every round is kept.
 - The laptop itself: Apple M4, macOS 26.6.2, Rust 1.98.0, for counts of
   instructions only.
+- A shared GitHub Actions runner, measured on 2026-12-14: 4 processors
+  (Intel Xeon 6975P-C, x86, two cores with two threads each), Ubuntu
+  24.04 (`ci-x86-machine.txt`). The three builds ran on the one runner
+  in turns, three rounds with the log on the runner's disk and three
+  with it in memory, then Valkey 9.1.3 with `appendfsync always` on the
+  same disk. CI runners differ by about a third from one to the next,
+  so only the rows of this run are compared with each other.
 
 The release machines were not measured.
 
@@ -35,6 +42,8 @@ folder.
 | `container-earlier-*.txt` | Runs made earlier in the day with a form of the change that gave a rebuilt leaf room for any number of entries; the change gives it for up to 1,024, more than any leaf these rows make. `disk` and `memory-3` are three rounds each, `memory-1` and `memory-2` four, the second with `after` first in each round. The laptop was busier during those two: whole rounds are slow on every row, `GET`s included, which the change does not touch |
 | `rest-trial.patch` | A trial, not taken: the tree thread rests 2 ms after it has put in fewer than 1,024 cells, so that the cells of a few groups enter together |
 | `container-rest-trial.txt` | `ab.sh 3 before after after-resting` with the log in memory; `after-resting` is the change with `rest-trial.patch` |
+| `ci-x86-disk.csv`, `ci-x86-memory.csv` | `ab.sh 3 before after resting` on the CI runner, the log on its disk and in memory (`/dev/shm`); `before` is `1f5c8ce`, the development branch just before the change, and `resting` the change with `rest-trial.patch` |
+| `ci-x86-valkey.csv` | Valkey with `appendfsync always` on the same runner and disk, the two `SET` rows from clients that wait for each reply, after the same million writes, three rounds |
 | `instructions.sh` | Counts the instructions of `commit_cost` on macOS |
 | `laptop-instructions.txt` | `instructions.sh before/commit_cost after/commit_cost`: instructions and cycles a commit of one key costs in the process |
 
@@ -120,3 +129,32 @@ million, so 3 commits in 8 make a new key at first):
 Resting, the server used 11 to 23% less processor time and
 answered 64 clients 5 to 10% faster than without, and 8 clients 11 to
 14% slower, for a reason not found. Not taken.
+
+**On an x86 CI runner with 4 processors**, three rounds each
+(`ci-x86-*.csv`), `SET`s a second:
+
+| | before | after | after, resting | Valkey, `appendfsync always` |
+|---|---|---|---|---|
+| 8 clients, log on disk | 70,348–73,421 | 71,480–72,860 | 58,190–63,131 | 32,626–34,935 |
+| 64 clients, log on disk | 107,239–111,982 | 96,200–113,572 | 100,000–104,767 | 114,351–120,482 |
+| 8 clients, log in memory | 82,001–84,211 | 83,403–84,890 | 85,470–87,260 | |
+| 64 clients, log in memory | 111,794–114,943 | 110,193–115,207 | 115,009–117,096 | |
+| 50 clients sending 16 at a time, disk | 325,309–331,345 | 324,992–332,005 | 325,839–328,731 | |
+
+- **The change takes the tree thread's time down here too**: over
+  200,000 writes from 8 clients, 212–218 ticks before and 159–186
+  after; from 64, 153–160 and 128–140. **The rate does not move.**
+  With four processors the tree thread is not what the writes wait
+  for: the two serving threads use the most time, about 250 ticks each
+  over 200,000 writes from 8 clients, most of it looking for work
+  before they sleep.
+- **The rest trial slows 8 clients on the disk by 12 to 20%**, and
+  64 clients there were below `before` in all three rounds
+  (100,000–104,767 against 107,239–111,982). In memory it was 0 to 6%
+  faster on both rows. With the log on the disk, the writing thread's
+  time over the 8-client row rose from 88–89 ticks to 106–115 with the
+  rest; why was not found. Still not taken.
+- **Beside Valkey on the same disk**, Umbrachyx answers 8 clients that
+  wait for each reply about twice as fast (median 72,280 against
+  33,653) and 64 clients about an eighth slower (median 103,681 against
+  119,904). The 64-client row is the one issue #68 is about.

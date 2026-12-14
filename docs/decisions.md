@@ -1019,6 +1019,15 @@ checker to hold the shared secret that mints tokens.
   where four threads and the client share four processors, have not
   measured it.
 
+  On an x86 CI runner with 4 processors (2026-12-14, three rounds each,
+  the log on its disk) the tree thread's time fell as in the container,
+  from 212–218 ticks to 159–186 for 8 clients and from 153–160 to
+  128–140 for 64, and **the writes a second did not move**: 70,348–73,421
+  and 71,480–72,860 from 8 clients, 107,239–111,982 and 96,200–113,572
+  from 64. With four processors the tree thread is not what the writes
+  wait for; the two serving threads use the most time. The change is
+  kept for the processor time it gives back, not for a rate.
+
   **Measured, not taken: resting after a few cells.** With clients that
   wait for each reply, cells are handed over a group at a time: nothing
   more is queued when a group has been written, and the tree thread is
@@ -1034,8 +1043,10 @@ checker to hold the shared secret that mints tokens.
   140,845–143,062; for 8 clients the server used a fifth less and
   answered fewer, 87,108–94,340 against 100,452–106,045. A change that
   costs the row it does not gain on is not taken without knowing why.
-  **Look again** with the release machines' rates for 64 clients in
-  hand, and with the reason 8 clients slow down.
+  On the x86 runner the rest made 8 clients 12 to 20% slower with the
+  log on the disk, left 64 clients below the build without the change,
+  and was 0 to 6% faster with the log in memory. **Look again** with
+  the reason 8 clients slow down.
 
   **Look again if** new keys stay well above overwrites in a profile:
   what is left is the leaf itself, whose 33 key pointers are counted up
