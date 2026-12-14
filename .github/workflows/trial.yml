@@ -13,7 +13,7 @@ permissions:
 jobs:
   trial:
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 200
     steps:
       - uses: actions/checkout@v6
       - name: Build
@@ -35,10 +35,14 @@ jobs:
           git clone --quiet --depth 1 --branch 9.1.3 https://github.com/valkey-io/valkey.git "$RUNNER_TEMP/valkey"
           make -C "$RUNNER_TEMP/valkey" -j"$(nproc)" BUILD_TLS=no >/dev/null
           echo "$RUNNER_TEMP/valkey/src" >> "$GITHUB_PATH"
-      - name: Disk
+      - name: Memory
         run: |
           mkdir -p out
           lscpu | grep -E '^(Model name|CPU\(s\)|Thread|Core)' | tee out/machine.txt
+          b="$RUNNER_TEMP/b"
+          TMPDIR=/dev/shm bash bench/trial-spinner-ab.sh 4 "$b/base/bin/umbrachyx" "$b/one/bin/umbrachyx" "$b/stay0/bin/umbrachyx" "$b/one200/bin/umbrachyx" | tee out/memory.csv
+      - name: Disk
+        run: |
           b="$RUNNER_TEMP/b"
           TMPDIR="$RUNNER_TEMP" bash bench/trial-spinner-ab.sh 3 "$b/base/bin/umbrachyx" "$b/one/bin/umbrachyx" "$b/stay0/bin/umbrachyx" "$b/one200/bin/umbrachyx" | tee out/disk.csv
       - name: Valkey rows
