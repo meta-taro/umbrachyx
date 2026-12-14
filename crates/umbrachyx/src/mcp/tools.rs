@@ -270,6 +270,9 @@ fn diff<S: Storage, C: Clock>(session: &Session<S, C>, arguments: &Value) -> Out
     let changes = store
         .diff(Some(&from), Some(&to))
         .map_err(|e| e.to_string())?;
+    // Before any change is looked at: a token kept off a side is refused
+    // whether or not a key of its own changed.
+    session.reads().reaches(&sides).map_err(refused)?;
     let last_key = after.as_ref().map(|cursor| cursor.last_key.as_slice());
     let (page, next_key) = diff_page(session, &sides, &changes, last_key, limit)?;
     let next = next_key.map(|key| {

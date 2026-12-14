@@ -261,3 +261,148 @@ fn an_expired_token_reads_and_lists_nothing() {
         );
     }
 }
+
+/// Whether a write is made says what the key holds, and `GET` says it
+/// outright, so a `SET` with a condition is a read too. A token that
+/// writes and does not read is refused before the key is looked at, in
+/// the words a `GET` is refused in.
+#[test]
+fn a_set_with_a_condition_needs_a_token_that_reads_the_key() {
+    let dir = TempDir::new("conditional");
+    let root = KeyPair::new();
+    let mut served = start(&dir, |server| server.public_key(root.public()));
+    let client = &mut served.client;
+    let writes_only = text(&issue(
+        &root,
+        &[Operation::Write],
+        "player/7/",
+        SystemTime::now() + DAY,
+    ));
+    let narrowed_to_writing = capability::narrow(
+        &issue(
+            &root,
+            &[Operation::Read, Operation::Write],
+            "player/7/",
+            SystemTime::now() + DAY,
+        ),
+        root.public(),
+        &Narrowing {
+            operation: Some(Operation::Write),
+            ..Narrowing::default()
+        },
+    )
+    .expect("narrows");
+    let conditions: [&[&str]; 9] = [
+        &["NX"],
+        &["XX"],
+        &["IFEQ", "530"],
+        &["IFEQ", "a wrong guess"],
+        &["NX", "GET"],
+        &["IFEQ", "530", "GET"],
+        &["GET"],
+        &["XX", "GET"],
+        &["NX", "NX"],
+    ];
+
+    for token in [writes_only, text(&narrowed_to_writing)] {
+        client.auth(&token);
+        let mut refusals = Vec::new();
+        // A key that holds a value, and one that holds none.
+        for key in ["player/7/gems", "player/7/spare/gems"] {
+            for condition in conditions {
+                let mut command = vec!["SET", key, "1"];
+                command.extend_from_slice(condition);
+                refusals.push(client.refusal(&command));
+            }
+        }
+
+        assert_eq!(
+            refusals[0],
+            "NOPERM the request is outside what the token allows"
+        );
+        assert!(
+            refusals.iter().all(|refusal| *refusal == refusals[0]),
+            "{refusals:?}"
+        );
+    }
+    // Nothing was written, and a write that asks nothing of the key is
+    // still taken from such a token.
+    client.auth(&agent(&root));
+    assert_eq!(client.text(&["GET", "player/7/gems"]), "530");
+    assert_eq!(
+        client.ask(&["GET", "player/7/spare/gems"]),
+        Resp::Bulk(None)
+    );
+    // A token that reads the key sets it on a condition as before.
+    assert_eq!(
+        client.ask(&["SET", "player/7/gems", "531", "IFEQ", "530"]),
+        Resp::Simple("OK".to_owned())
+    );
+    client.auth(&text(&issue(
+        &root,
+        &[Operation::Write],
+        "player/7/",
+        SystemTime::now() + DAY,
+    )));
+    assert_eq!(
+        client.ask(&["SET", "player/7/gems", "532"]),
+        Resp::Simple("OK".to_owned())
+    );
+}
+
+/// How the server's backup and its replicas are doing counts every record
+/// of the store, whoever wrote it.
+#[test]
+fn how_the_server_is_doing_is_told_only_to_a_token_that_may_approve() {
+    let root = KeyPair::new();
+    for command in ["UMBRA.BACKUP", "UMBRA.REPLICATION"] {
+        let dir = TempDir::new("doing");
+        let mut served = start(&dir, |server| server.public_key(root.public()));
+        let client = &mut served.client;
+
+        let open = client.text(&[command]);
+        client.auth(&agent(&root));
+        let agents = client.refusal(&[command]);
+        client.auth(&approver(&root));
+        let approvers = client.text(&[command]);
+
+        assert_eq!(
+            agents, "NOPERM the request is outside what the token allows",
+            "{command}"
+        );
+        assert_eq!(approvers, open, "{command}");
+    }
+    let dir = TempDir::new("doing-required");
+    let mut served = start(&dir, |server| {
+        server.public_key(root.public()).require_auth(true)
+    });
+    let client = &mut served.client;
+    for command in ["UMBRA.BACKUP", "UMBRA.REPLICATION"] {
+        assert_eq!(client.refusal(&[command]), NOAUTH, "{command}");
+    }
+    client.auth(&approver(&root));
+    for command in ["UMBRA.BACKUP", "UMBRA.REPLICATION"] {
+        assert!(client.text(&[command]).starts_with('{'), "{command}");
+    }
+}
+
+/// A token kept off the branch served is refused a walk of its keys
+/// whether or not any of its keys is there: refused only where one is,
+/// the refusal would say so.
+#[test]
+fn a_scan_of_a_branch_the_token_was_kept_off_is_refused_whatever_it_holds() {
+    let dir = TempDir::new("scan-off-branch");
+    let root = KeyPair::new();
+    let mut served = start(&dir, |server| server.public_key(root.public()));
+    let client = &mut served.client;
+    let off_branch = "NOPERM the token does not reach a branch this request touches";
+
+    // Player 7 has gems on the branch served; player 9 has nothing.
+    for prefix in ["player/7/", "player/9/"] {
+        client.auth(&kept(&root, prefix, r#"check if branch("agent/billing");"#));
+
+        assert_eq!(client.refusal(&["SCAN", "0"]), off_branch, "{prefix}");
+        assert_eq!(client.refusal(&["SCAN", "999"]), off_branch, "{prefix}");
+        assert_eq!(client.refusal(&["UMBRA.TABLES"]), off_branch, "{prefix}");
+    }
+}

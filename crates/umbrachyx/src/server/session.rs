@@ -8,7 +8,7 @@ use biscuit_auth::PublicKey;
 
 use super::resp::Reply;
 use crate::capability::{self, Denied, Holder, Operation, Reads, Verified};
-use crate::store::Provenance;
+use crate::store::{MAIN_BRANCH, Provenance};
 
 /// The author recorded for a write from a connection without `AUTH`.
 pub const UNAUTHENTICATED: &str = "unauthenticated";
@@ -91,6 +91,21 @@ impl Session {
         }
     }
 
+    /// Whether this connection may be told how the server's backup and
+    /// replicas are doing, which counts every record of the store: one
+    /// held to nothing, or to a token that may approve, as a person who
+    /// looks after the changes holds.
+    pub(super) fn may_ask_how_the_server_does(&self, require_auth: bool) -> Result<(), Reply> {
+        match self.reads(require_auth)? {
+            None => Ok(()),
+            Some(token) => match approves(&token) {
+                Ok(true) => Ok(()),
+                Ok(false) => Err(no_permission(Denied::OutOfScope)),
+                Err(denied) => Err(no_permission(denied)),
+            },
+        }
+    }
+
     /// The token this connection authenticated with, and its holder.
     pub(super) fn token(&self) -> Option<(&Verified, &Holder)> {
         self.token.as_ref().map(|(token, holder)| (token, holder))
@@ -117,6 +132,17 @@ pub(super) fn may_read(token: Option<&Reads<'_>>, branch: &str, key: &[u8]) -> R
         Some(token) => allowed(token, Operation::Read, branch, key),
         None => Ok(()),
     }
+}
+
+/// Whether the token may approve. Asked of the token, about a key it is
+/// for: what it says of itself decides nothing. A token that allows
+/// nothing is refused.
+pub(super) fn approves(token: &Reads<'_>) -> Result<bool, Denied> {
+    let scope = token.scope()?;
+    Ok(scope
+        .key_prefix
+        .as_deref()
+        .is_some_and(|prefix| token.check(Operation::Approve, MAIN_BRANCH, prefix).is_ok()))
 }
 
 /// Asks the token about one key. Keys a token names are text.

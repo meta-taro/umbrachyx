@@ -124,6 +124,7 @@ fn keys_of(
     skip: usize,
     count: usize,
 ) -> Result<(Vec<Bytes>, bool), Denied> {
+    token.reaches(&[branch])?;
     let scope = token.scope()?;
     let (keys, has_more) = view.keys_where(branch, skip, count, |key| scope.admits(key));
     let mut readable = Vec::with_capacity(keys.len());

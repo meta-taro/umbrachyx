@@ -71,7 +71,7 @@ mod wire;
 /// first byte to last. Its place among the few answered is taken by
 /// then, so not long.
 const HANDSHAKE: Duration = Duration::from_secs(10);
-const REPLICATION: &str = "UMBRA.REPLICATION";
+pub(super) const REPLICATION: &str = "UMBRA.REPLICATION";
 /// How long a replica waits before it asks again after an answer that
 /// brought nothing. A primary holds such an answer back, so this only
 /// keeps a replica from asking without pause where one does not.

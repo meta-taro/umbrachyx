@@ -11,10 +11,18 @@
   `UMBRA.DIFF`, `UMBRA.LOG` and `UMBRA.TABLES` leave out what the token
   cannot read, and a `SCAN` cursor, `next` and `more` count only its
   keys. `UMBRA.PENDING` and `UMBRA.DECISIONS` show a token that may
-  approve everything and any other token its own branch's. An expired
-  token is refused. **`--require-auth` now refuses reads without `AUTH`
-  as well as writes** (`NOAUTH`); `PING`, `AUTH`, `UMBRA.BACKUP` and
-  `UMBRA.REPLICATION` are still answered. A connection without `AUTH`
+  approve everything and any other token its own branch's, with the
+  keys and tables of a change counted as far as that token reads. A
+  token its holder kept off a branch is refused a listing of it whatever
+  the branch holds. An expired token is refused. **A `SET` with `NX`,
+  `XX`, `IFEQ` or `GET` now needs a token that reads the key as well as
+  writes it** (`NOPERM` otherwise): whether such a write is made says
+  what the key holds, and a token that only writes learned values that
+  way. `UMBRA.BACKUP` and `UMBRA.REPLICATION` are answered to a
+  connection that sent `AUTH` only if its token may approve.
+  **`--require-auth` now refuses reads without `AUTH` as well as
+  writes** (`NOAUTH`), those two commands included; `PING` and `AUTH`
+  are still answered. A connection without `AUTH`
   to a server not started with `--require-auth` reads everything, as
   before. A read from a token as `umbrachyx token issue` and `narrow`
   make it is decided from what the token allows, taken out of it once,

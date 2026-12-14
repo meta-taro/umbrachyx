@@ -10,6 +10,10 @@
 //! key on both of its sides and leaves out a key readable on one only:
 //! half a row would still say that the other side differs.
 //!
+//! A token its holder kept off a branch is refused a listing of it before
+//! anything of the branch is looked at, so the refusal is the same
+//! whether or not a key of the token's is there.
+//!
 //! `next` and `more` are worked out from what the token may read, so
 //! neither says how many keys it may not. One thing is not hidden: `more`
 //! of `UMBRA.LOG` says whether the branch has commits older than the page
@@ -145,6 +149,7 @@ fn reached<B: AsRef<str>>(
 
 /// The declared tables the token reaches on the branch served.
 fn tables(writer: &Writer, served: &str, reads: &Reads<'_>) -> Result<Value, Stopped> {
+    reads.reaches(&[served])?;
     reads.still_valid()?;
     let (declared, keeps_history) =
         put(writer, |store| Ok((store.tables(), store.keeps_history())))?;
@@ -169,6 +174,7 @@ fn cells(
     branch: &str,
     after: Option<&[u8]>,
 ) -> Result<Value, Stopped> {
+    reads.reaches(&[branch])?;
     let scope = reads.scope()?;
     let admits = |key: &[u8]| scope.admits(key);
     let mut after = after.map(Bytes::from);
@@ -227,6 +233,7 @@ fn cells(
 /// changed a key the token may read there: the ones the history of such
 /// a key would show.
 fn log(writer: &Writer, reads: &Reads<'_>, branch: &str) -> Result<Value, Stopped> {
+    reads.reaches(&[branch])?;
     let scope = reads.scope()?;
     let mut commits: Vec<(CommitId, Option<CommitId>, Value)> = put(writer, |store| {
         past(store)?;
@@ -300,6 +307,9 @@ fn diff(writer: &Writer, reads: &Reads<'_>, from: &str, to: &str) -> Result<Valu
         let omitted = store.omitted_tables(from_id.as_ref(), to_id.as_ref());
         Ok((changes, omitted, sides(&store.branches(), from, to)))
     })?;
+    // Before any change is looked at: a token kept off a side is refused
+    // whether or not a key of its own changed.
+    reads.reaches(&sides)?;
     let mut shown = Vec::new();
     let mut more = false;
     for change in &changes {

@@ -236,3 +236,84 @@ fn a_page_ends_on_a_key_the_token_may_read() {
         assert!(!answer.to_string().contains("owner"), "{answer}");
     }
 }
+
+/// A token kept off a branch is refused there whether or not any of its
+/// keys is there, changed there, or anywhere near the page asked for:
+/// refused only where one is, the refusal would say so.
+#[test]
+fn a_listing_of_a_branch_the_token_was_kept_off_is_refused_whatever_it_holds() {
+    let dir = TempDir::new("off-branch");
+    let root = KeyPair::new();
+    let mut served = start(&dir, |server| server.public_key(root.public()));
+    let client = &mut served.client;
+    let off_branch = "NOPERM the token does not reach a branch this request touches";
+    let reads: [&[&str]; 6] = [
+        &["UMBRA.CELLS", MAIN_BRANCH],
+        &["UMBRA.CELLS", MAIN_BRANCH, "zzz"],
+        &["UMBRA.LOG", MAIN_BRANCH],
+        &["UMBRA.DIFF", MAIN_BRANCH, BRANCH],
+        &["UMBRA.DIFF", "main~0", MAIN_BRANCH],
+        &["UMBRA.DIFF", "-", MAIN_BRANCH],
+    ];
+
+    // Player 7 has gems on main; player 9 has nothing anywhere.
+    for prefix in ["player/7/", "player/9/"] {
+        client.auth(&kept(&root, prefix, r#"check if branch("agent/support");"#));
+
+        for read in reads {
+            assert_eq!(client.refusal(read), off_branch, "{prefix}, {read:?}");
+        }
+        // Where the token reaches, it is answered, with or without keys.
+        let own = client.json(&["UMBRA.CELLS", BRANCH]);
+        assert_eq!(own["next"], Value::Null, "{prefix}");
+    }
+}
+
+/// The branch served holds the agent's change to player 7's gems and
+/// somebody else's to player 8's and the guild's. What waits there is
+/// counted for a token as far as the token reads.
+#[test]
+fn a_change_waiting_is_counted_for_an_agent_by_the_keys_it_may_read() {
+    let dir = TempDir::new("pending-counts");
+    let root = KeyPair::new();
+    let mut served = start(&dir, |server| server.public_key(root.public()));
+    let client = &mut served.client;
+    let own = |reply: Resp| {
+        let Resp::Array(changes) = reply else {
+            panic!("PENDING answers an array");
+        };
+        changes
+            .into_iter()
+            .find(|change| *field(change, "branch") == Resp::Bulk(Some(BRANCH.to_owned())))
+            .expect("the branch served has a change waiting")
+    };
+    let bulk = |text: &str| Resp::Bulk(Some(text.to_owned()));
+
+    client.auth(&agent(&root));
+    let agents = own(client.ask(&["UMBRA.PENDING"]));
+    // A person who approves reviews the whole change.
+    client.auth(&approver(&root));
+    let approvers = own(client.ask(&["UMBRA.PENDING"]));
+
+    assert_eq!(*field(&agents, "keys"), Resp::Integer(1));
+    assert_eq!(
+        *field(&agents, "tables"),
+        Resp::Array(vec![bulk("player"), Resp::Integer(1)])
+    );
+    assert_eq!(*field(&agents, "tables_more"), Resp::Integer(0));
+    assert_eq!(*field(&agents, "authors"), Resp::Array(vec![bulk(AGENT)]));
+    assert_eq!(*field(&approvers, "keys"), Resp::Integer(3));
+    assert_eq!(
+        *field(&approvers, "tables"),
+        Resp::Array(vec![
+            bulk("guild"),
+            Resp::Integer(1),
+            bulk("player"),
+            Resp::Integer(2)
+        ])
+    );
+    assert_eq!(
+        *field(&approvers, "authors"),
+        Resp::Array(vec![bulk(AGENT), bulk("agent:events")])
+    );
+}

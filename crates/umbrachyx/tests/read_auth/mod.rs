@@ -295,10 +295,16 @@ pub fn agent(root: &KeyPair) -> String {
 /// The agent's token after its holder appended `check`, as any holder of
 /// a biscuit can before handing it on.
 pub fn kept_to(root: &KeyPair, check: &str) -> String {
+    kept(root, "player/7/", check)
+}
+
+/// A token for the gems of the keys under `prefix`, after its holder
+/// appended `check`.
+pub fn kept(root: &KeyPair, prefix: &str, check: &str) -> String {
     let token = issue(
         root,
         &[Operation::Read, Operation::Write],
-        "player/7/",
+        prefix,
         SystemTime::now() + DAY,
     );
     let block = BlockBuilder::new()
@@ -309,6 +315,28 @@ pub fn kept_to(root: &KeyPair, check: &str) -> String {
         .and_then(|token| token.to_vec())
         .expect("appends");
     text(&narrowed)
+}
+
+/// A token for a person who approves changes to the players' gems.
+pub fn approver(root: &KeyPair) -> String {
+    text(&issue(
+        root,
+        &[Operation::Read, Operation::Approve],
+        "player/",
+        SystemTime::now() + DAY,
+    ))
+}
+
+/// One field of one element of `UMBRA.PENDING`, whatever it holds.
+pub fn field<'a>(element: &'a Resp, name: &str) -> &'a Resp {
+    let Resp::Array(items) = element else {
+        panic!("an element is an array, got {element:?}");
+    };
+    let at = items
+        .iter()
+        .position(|item| *item == Resp::Bulk(Some(name.to_owned())))
+        .expect("has the field");
+    &items[at + 1]
 }
 
 pub fn strings(value: &Value, field: &str) -> Vec<String> {

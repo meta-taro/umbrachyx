@@ -1207,32 +1207,73 @@ checker to hold the shared secret that mints tokens.
     `omitted_tables` name only tables the token reaches.
     `UMBRA.PENDING` and `UMBRA.DECISIONS` show a token that may approve
     everything, since a person who decides needs the list to decide
-    from, and any other token only its own branch's, as the MCP
-    session's `status` does. A token that allows nothing at all, such
-    as an expired one, is refused rather than answered an empty list.
+    from and reviews a change whole, and any other token only its own
+    branch's, as the MCP session's `status` does. A token that allows
+    nothing at all, such as an expired one, is refused rather than
+    answered an empty list.
+  - **A `SET` with a condition is a read too.** Whether `SET key value
+    NX`, `XX` or `IFEQ` writes says what the key holds, a guess after
+    `IFEQ` is answered right or wrong, and `GET` replies with the value
+    outright. A token that writes and does not read, issued so or
+    narrowed to writing, learned values that way. A `SET` that carries
+    any of them now needs a token that reads the key as well as writes
+    it, asked before the key is looked at, and is `NOPERM` otherwise in
+    the words a `GET` is, whether or not the key holds a value. A `SET`
+    of a key to a value and nothing more needs only to write. The MCP
+    session's `only_if` already asked for the read.
+  - **A change waiting is counted for a token as far as it reads.**
+    Others may write to the branch a token writes to. For a token that
+    may not approve, `keys` and `tables` of its branch's change count
+    and name only the keys it may read, and `authors` names only its
+    own holder. Still of the whole change, and so shared by whoever
+    shares a branch: the reason of its latest commit (`why`), when its
+    first and latest commits were made, its head and base, and whether
+    it conflicts or `main` moved; and of each decision on the branch,
+    who decided and why. Give each agent a branch of its own.
+  - **A token kept off a branch is refused there before anything is
+    looked at.** A holder can keep a token to some branches with a
+    check biscuit allows. A listing of another branch asked the token
+    key by key, so it was refused where one of the token's keys lay and
+    answered empty where none did, which told the two apart. `SCAN`,
+    `UMBRA.CELLS`, `UMBRA.LOG`, `UMBRA.DIFF`, `UMBRA.TABLES` and the
+    MCP session's `diff` now ask once, of the branch and no key, and
+    refuse the whole request.
   - **What says how much there is leaves the rest out too.** A `SCAN`
     cursor counts only the keys the token is for (under its prefix, in
     its columns), `next` of `UMBRA.CELLS` is a key the token may read,
     and `more` of `UMBRA.DIFF` says another such key follows; a cursor
     that counted every entry would tell a token for one player how many
     keys lie before that player's.
-  - **Not hidden**: which branches there are (`UMBRA.BRANCHES`; a token
-    reads by branch, and what it reads of each is asked key by key);
-    whether a branch has more commits than the page `UMBRA.LOG` looked
-    at; from a token that may approve, the tables and key counts of
-    every change waiting; how long an answer takes; and
-    `UMBRA.BACKUP` and `UMBRA.REPLICATION`, which say how the server is
-    doing and hold no key or value. A token to which its holder
-    appended a check of a shape `umbrachyx token narrow` does not write
-    is asked that check for every key shown, but a `SCAN` cursor still
-    counts the keys under its prefix and columns that the check
-    refuses.
+  - **Not hidden from a token that reads anything**: which branches
+    there are, with the id and time of each one's latest commit
+    (`UMBRA.BRANCHES`; a token reads by branch, and what it reads of
+    each is asked key by key); for each commit `UMBRA.LOG` lists, the
+    ids of its parent and of a branch merged in, who made it and the
+    reason given, which is the reason of the whole commit, other keys
+    included; whether a branch has more commits than the page
+    `UMBRA.LOG` looked at; whether a name given to `UMBRA.DIFF` or
+    `UMBRA.CELLS` is a branch or a commit there is, since an unknown
+    one is said to be unknown before anything is left out; and how long
+    an answer takes. From a token that may approve, nothing of a change
+    waiting is hidden, the tables and key counts outside its own prefix
+    included. A token to which its holder appended a check of a shape
+    `umbrachyx token narrow` does not write is asked that check for
+    every key shown, but a `SCAN` cursor still counts the keys under
+    its prefix and columns that the check refuses.
+  - **How the server is doing is told to a token that may approve.**
+    `UMBRA.BACKUP` and `UMBRA.REPLICATION` hold no key or value, but
+    they count every record of the store, whoever wrote it. A
+    connection that sent `AUTH` is answered them only if its token may
+    approve, as a person who looks after the changes holds, and is
+    `NOPERM` otherwise. `umbrachyx backup --status` and `umbrachyx
+    replication` send no token, so against a server started with
+    `--require-auth` they are refused.
   - **Without `AUTH` nothing changes** unless the server was started
     with `--require-auth`: a connection reads everything, which is what
     a viewer on the same machine and the benchmarks do. With
     `--require-auth` its reads are now refused (`NOAUTH`) as its writes
-    were; `PING` and `AUTH` are answered, and so are `UMBRA.BACKUP` and
-    `UMBRA.REPLICATION`. Replicas are fed on their own port, which this
+    were, `UMBRA.BACKUP` and `UMBRA.REPLICATION` among them; `PING` and
+    `AUTH` are answered. Replicas are fed on their own port, which this
     does not touch.
   - **A read is decided from what the token allows, taken out of it
     once.** Biscuit builds its facts and rules again for each request,
@@ -1970,7 +2011,8 @@ from the copy.
   from the system's cache there, and on a disk that has to be read again
   it costs a second read of the copy.
 - **A running server says how its backup goes, and not where it is.**
-  `UMBRA.BACKUP` answers any client, as reads do: how many records the
+  `UMBRA.BACKUP` answers any client that reads without a token, and one
+  with a token that may approve: how many records the
   backup holds of the store's, how many seconds ago the last backup
   ran to its end, and whether backups fail. The place is
   whoever started the server's to know, and the reason a backup failed

@@ -45,6 +45,12 @@ impl<'a> Reads<'a> {
     /// Whether the token may read `key` on every one of `branches`, and
     /// there is one: no branch is nowhere to read. A token that allows
     /// nothing is refused.
+    ///
+    /// A key refused for its branch is `false`, as one out of scope is:
+    /// a listing asks [`Reads::reaches`] first, once, so that a token
+    /// kept off a branch is refused there whatever the branch holds. A
+    /// refusal that came only where one of the token's keys lies would
+    /// say that one does.
     pub fn key<B: AsRef<str>>(&self, branches: &[B], key: &str) -> Result<bool, Denied> {
         if branches.is_empty() {
             return Ok(false);
@@ -52,11 +58,25 @@ impl<'a> Reads<'a> {
         for branch in branches {
             match self.check(Operation::Read, branch.as_ref(), key) {
                 Ok(()) => {}
-                Err(Denied::OutOfScope) => return Ok(false),
+                Err(Denied::OutOfScope | Denied::OffBranch) => return Ok(false),
                 Err(denied) => return Err(denied),
             }
         }
         Ok(true)
+    }
+
+    /// Refuses a token its holder kept off one of `branches`, and one
+    /// that allows nothing whatever is asked, before anything of those
+    /// branches is looked at. It names no key, so the answer is the same
+    /// whatever the branches hold.
+    pub fn reaches<B: AsRef<str>>(&self, branches: &[B]) -> Result<(), Denied> {
+        for branch in branches {
+            match self.check(Operation::Read, branch.as_ref(), "") {
+                Ok(()) | Err(Denied::OutOfScope | Denied::MainBranch) => {}
+                Err(denied) => return Err(denied),
+            }
+        }
+        Ok(())
     }
 
     /// Whether the token may read some key of `table` on every one of

@@ -34,7 +34,9 @@
 //!
 //! `SET key value NX`, `XX` and `IFEQ comparison-value` set the key
 //! only if it holds nothing, a value, or the comparison value when the
-//! write is applied (see `set`).
+//! write is applied (see `set`). Whether it was set says what the key
+//! held, so from a connection that sent `AUTH` such a `SET` needs a token
+//! that reads the key as well as writes it.
 
 use std::fmt;
 use std::io::Write;
@@ -337,8 +339,17 @@ impl Server {
             },
             ("AUTH", args) => session.authenticate(self.public_key, args),
             ("SET", [key, value, options @ ..]) => {
+                // A condition, or `GET`, reads the key: whether the write
+                // is made says what the key holds. So such a `SET` needs a
+                // token that reads the key too, asked before the key is
+                // looked at.
+                let reads = !options.is_empty();
                 let asked = session
                     .may_write(&self.branch, key, self.require_auth)
+                    .and_then(|()| match reads {
+                        true => session.may_read(&self.branch, key, self.require_auth),
+                        false => Ok(()),
+                    })
                     .and_then(|()| set::Condition::parse(options));
                 match asked {
                     Ok(None) => return Some(self.set(key, value, session)),
@@ -379,6 +390,13 @@ impl Server {
                     args,
                 ) {
                     return Some(Step::Reply(reply));
+                }
+                // How the backup and the replicas are doing counts every
+                // record of the store.
+                if matches!(name.as_str(), backups::BACKUP | replication::REPLICATION)
+                    && let Err(refused) = session.may_ask_how_the_server_does(require_auth)
+                {
+                    return Some(Step::Reply(refused));
                 }
                 if let Some(reply) =
                     backups::reply(&self.writer, self.backing_up.as_ref(), &name, args)

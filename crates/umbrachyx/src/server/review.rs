@@ -5,8 +5,11 @@
 //! `AUTH` is shown every change and decision, unless the server requires
 //! authentication, which refuses it. One that did is shown them all if
 //! its token may approve, since a person who decides needs the list to
-//! decide from, and otherwise only those of its token's own branch, as
-//! the MCP session's `status` shows an agent. Each change is one
+//! decide from and reviews a change whole. Any other token is shown only
+//! those of its own branch, as the MCP session's `status` shows an
+//! agent, and of a change there only what it may read: the keys counted
+//! and the tables named are the ones its token reads, and the authors
+//! named are itself, since others may write to the branch too. Each change is one
 //! element, a flat array of field names and values, which a viewer that
 //! draws Redis replies as tables shows without converting. It counts every
 //! key the change touches (`keys`) but names only the hundred tables with
@@ -22,18 +25,20 @@
 //! its own change.
 
 use super::history::CURRENT_VALUES_ONLY;
+use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use biscuit_auth::PublicKey;
 
 use super::MAX_PAGE;
 use super::resp::Reply;
-use super::session::{Session, no_auth, no_permission};
-use crate::capability::{Operation, Request};
+use super::session::{Session, approves, no_auth, no_permission};
+use crate::capability::{Denied, Operation, Reads, Request, Scope};
 use crate::store::{
     Approved, CommitId, Decided, Decision as Made, Inspect, MAIN_BRANCH, PendingChange, Provenance,
     StoreError, Writer, hex,
 };
+use crate::tree::Bytes;
 
 /// Decisions listed when no number is asked for.
 const DEFAULT_DECISIONS: usize = 100;
@@ -91,7 +96,7 @@ fn wrong_arguments(name: &str) -> Reply {
 }
 
 /// The changes waiting or the decisions made, those `shown`.
-fn listed(writer: &Writer, shown: &Shown, name: &str, args: &[Vec<u8>]) -> Reply {
+fn listed(writer: &Writer, shown: &Shown<'_>, name: &str, args: &[Vec<u8>]) -> Reply {
     match (name, args) {
         ("UMBRA.PENDING", []) => pending(writer, shown),
         ("UMBRA.DECISIONS", []) => decisions(writer, DEFAULT_DECISIONS, shown),
@@ -107,36 +112,89 @@ fn listed(writer: &Writer, shown: &Shown, name: &str, args: &[Vec<u8>]) -> Reply
 }
 
 /// Which changes and decisions a connection is shown.
-enum Shown {
+enum Shown<'a> {
     All,
-    /// Those of one branch: the one its token writes to.
-    Branch(String),
+    /// Those of the branch its token writes to, as far as the token
+    /// reads.
+    Own {
+        token: Reads<'a>,
+        scope: Scope,
+    },
 }
 
-impl Shown {
-    fn to(session: &Session, require_auth: bool) -> Result<Self, Reply> {
+impl<'a> Shown<'a> {
+    fn to(session: &'a Session, require_auth: bool) -> Result<Self, Reply> {
         let Some(token) = session.reads(require_auth)? else {
             return Ok(Self::All);
         };
+        if approves(&token).map_err(no_permission)? {
+            return Ok(Self::All);
+        }
+        token
+            .reaches(&[&token.holder().branch])
+            .map_err(no_permission)?;
         let scope = token.scope().map_err(no_permission)?;
-        // Asked of the token, about a key it is for: what it says of
-        // itself decides nothing.
-        let approves = scope
-            .key_prefix
-            .as_deref()
-            .is_some_and(|prefix| token.check(Operation::Approve, MAIN_BRANCH, prefix).is_ok());
-        Ok(if approves {
-            Self::All
-        } else {
-            Self::Branch(token.holder().branch.clone())
-        })
+        Ok(Self::Own { token, scope })
     }
 
     fn includes(&self, branch: &str) -> bool {
         match self {
             Self::All => true,
-            Self::Branch(own) => own == branch,
+            Self::Own { token, .. } => token.holder().branch == branch,
         }
+    }
+
+    /// The changes waiting that are shown, each with the keys it changes
+    /// that the token is for; with none where the whole change is shown.
+    fn waiting(&self, store: &dyn Inspect) -> Result<Vec<(PendingChange, Vec<Bytes>)>, StoreError> {
+        let shown = store
+            .pending()?
+            .into_iter()
+            .filter(|change| self.includes(&change.branch));
+        Ok(shown
+            .map(|change| {
+                let keys = match self {
+                    Self::All => Vec::new(),
+                    // A change whose keys cannot be told has none to show.
+                    Self::Own { scope, .. } => store
+                        .change_keys(&change.branch, &change.head)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|key| scope.admits(key))
+                        .collect(),
+                };
+                (change, keys)
+            })
+            .collect())
+    }
+
+    /// `change` as this connection is shown it: whole, or counted by the
+    /// keys among `keys` the token may read, with the token's holder the
+    /// only author named.
+    fn part_of(&self, change: PendingChange, keys: &[Bytes]) -> Result<PendingChange, Denied> {
+        let Self::Own { token, .. } = self else {
+            return Ok(change);
+        };
+        let mut tables = BTreeMap::new();
+        for key in keys {
+            let Ok(text) = std::str::from_utf8(key) else {
+                continue;
+            };
+            if token.key(&[&change.branch], text)? {
+                let table = key.split(|byte| *byte == b'/').next().unwrap_or(key);
+                *tables.entry(table.to_vec()).or_insert(0) += 1;
+            }
+        }
+        let subject = &token.holder().subject;
+        Ok(PendingChange {
+            tables,
+            authors: change
+                .authors
+                .into_iter()
+                .filter(|author| author == subject)
+                .collect(),
+            ..change
+        })
     }
 }
 
@@ -146,28 +204,31 @@ enum Decision {
     Reject,
 }
 
-fn pending(writer: &Writer, shown: &Shown) -> Reply {
-    match writer.ask(|store| store.keeps_history().then(|| store.pending())) {
+fn pending(writer: &Writer, shown: &Shown<'_>) -> Reply {
+    match writer.ask(|store| store.keeps_history().then(|| shown.waiting(store))) {
         Ok(None) => Reply::Error(CURRENT_VALUES_ONLY.to_owned()),
-        Ok(Some(Ok(changes))) => Reply::Array(
-            changes
-                .iter()
-                .filter(|change| shown.includes(&change.branch))
-                .map(element)
-                .collect(),
-        ),
+        Ok(Some(Ok(changes))) => {
+            let mut elements = Vec::with_capacity(changes.len());
+            for (change, keys) in changes {
+                match shown.part_of(change, &keys) {
+                    Ok(change) => elements.push(element(&change)),
+                    Err(denied) => return no_permission(denied),
+                }
+            }
+            Reply::Array(elements)
+        }
         Ok(Some(Err(error))) => Reply::Error(format!("ERR {error}")),
         Err(error) => Reply::Error(format!("ERR {error}")),
     }
 }
 
 /// The newest decisions, each one flat array of field names and values.
-fn decisions(writer: &Writer, limit: usize, shown: &Shown) -> Reply {
+fn decisions(writer: &Writer, limit: usize, shown: &Shown<'_>) -> Reply {
     let bulk = |text: &str| Reply::Bulk(Some(text.as_bytes().to_vec()));
     let newest = |store: &dyn Inspect| -> Vec<Made> {
         match shown {
             Shown::All => store.decisions(limit),
-            Shown::Branch(_) => store
+            Shown::Own { .. } => store
                 .decisions(usize::MAX)
                 .into_iter()
                 .filter(|decision| shown.includes(&decision.branch))
