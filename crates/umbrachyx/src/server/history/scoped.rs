@@ -12,7 +12,9 @@
 //!
 //! A token its holder kept off a branch is refused a listing of it before
 //! anything of the branch is looked at, so the refusal is the same
-//! whether or not a key of the token's is there.
+//! whether or not a key of the token's is there. For a diff that is
+//! before its names are looked up: a commit's id stands for every branch,
+//! and such a token is refused the same whether or not the commit exists.
 //!
 //! `next` and `more` are worked out from what the token may read, so
 //! neither says how many keys it may not. One thing is not hidden: `more`
@@ -295,9 +297,16 @@ fn any_readable(reads: &Reads<'_>, branch: &str, keys: &[Bytes]) -> Result<bool,
 /// The first page of changed keys the token may read on both sides.
 /// `more` says another such key was left out, not how many keys were.
 fn diff(writer: &Writer, reads: &Reads<'_>, from: &str, to: &str) -> Result<Value, Stopped> {
-    let scope = reads.scope()?;
-    let (changes, omitted, sides) = put(writer, |store| {
+    // The branches the names stand for, and the token asked about them,
+    // before either name is looked up: a token kept off a branch is told
+    // the same of a commit there is and of one there is not.
+    let sides = put(writer, |store| {
         past(store)?;
+        Ok(sides(&store.branches(), from, to))
+    })?;
+    reads.reaches(&sides)?;
+    let scope = reads.scope()?;
+    let (changes, omitted) = put(writer, |store| {
         let (from_id, to_id) = (named(store, from)?, named(store, to)?);
         let changes: Vec<ValueChange> = store
             .diff(from_id.as_ref(), to_id.as_ref())?
@@ -305,11 +314,8 @@ fn diff(writer: &Writer, reads: &Reads<'_>, from: &str, to: &str) -> Result<Valu
             .filter(|change| scope.admits(&change.key))
             .collect();
         let omitted = store.omitted_tables(from_id.as_ref(), to_id.as_ref());
-        Ok((changes, omitted, sides(&store.branches(), from, to)))
+        Ok((changes, omitted))
     })?;
-    // Before any change is looked at: a token kept off a side is refused
-    // whether or not a key of its own changed.
-    reads.reaches(&sides)?;
     let mut shown = Vec::new();
     let mut more = false;
     for change in &changes {

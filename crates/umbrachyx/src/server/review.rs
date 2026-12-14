@@ -9,7 +9,8 @@
 //! those of its own branch, as the MCP session's `status` shows an
 //! agent, and of a change there only what it may read: the keys counted
 //! and the tables named are the ones its token reads, and the authors
-//! named are itself, since others may write to the branch too. Each change is one
+//! named are itself, since others may write to the branch too; a change
+//! none of whose keys it reads is not listed for it. Each change is one
 //! element, a flat array of field names and values, which a viewer that
 //! draws Redis replies as tables shows without converting. It counts every
 //! key the change touches (`keys`) but names only the hundred tables with
@@ -170,10 +171,16 @@ impl<'a> Shown<'a> {
 
     /// `change` as this connection is shown it: whole, or counted by the
     /// keys among `keys` the token may read, with the token's holder the
-    /// only author named.
-    fn part_of(&self, change: PendingChange, keys: &[Bytes]) -> Result<PendingChange, Denied> {
+    /// only author named. `None` when the token reads none of its keys:
+    /// for that token no change waits there, and its head, its reason
+    /// and when it was written are somebody else's.
+    fn part_of(
+        &self,
+        change: PendingChange,
+        keys: &[Bytes],
+    ) -> Result<Option<PendingChange>, Denied> {
         let Self::Own { token, .. } = self else {
-            return Ok(change);
+            return Ok(Some(change));
         };
         let mut tables = BTreeMap::new();
         for key in keys {
@@ -185,8 +192,11 @@ impl<'a> Shown<'a> {
                 *tables.entry(table.to_vec()).or_insert(0) += 1;
             }
         }
+        if tables.is_empty() {
+            return Ok(None);
+        }
         let subject = &token.holder().subject;
-        Ok(PendingChange {
+        Ok(Some(PendingChange {
             tables,
             authors: change
                 .authors
@@ -194,7 +204,7 @@ impl<'a> Shown<'a> {
                 .filter(|author| author == subject)
                 .collect(),
             ..change
-        })
+        }))
     }
 }
 
@@ -211,7 +221,7 @@ fn pending(writer: &Writer, shown: &Shown<'_>) -> Reply {
             let mut elements = Vec::with_capacity(changes.len());
             for (change, keys) in changes {
                 match shown.part_of(change, &keys) {
-                    Ok(change) => elements.push(element(&change)),
+                    Ok(change) => elements.extend(change.as_ref().map(element)),
                     Err(denied) => return no_permission(denied),
                 }
             }

@@ -317,3 +317,59 @@ fn a_change_waiting_is_counted_for_an_agent_by_the_keys_it_may_read() {
         Resp::Array(vec![bulk(AGENT), bulk("agent:events")])
     );
 }
+
+/// The branch served holds a change, and none of its keys is one this
+/// token reads: another holder of the branch wrote outside its prefix.
+/// For this token no change waits there, and nothing of one is told: not
+/// its head, its reason, when it was written, or whether it conflicts.
+#[test]
+fn a_change_none_of_whose_keys_the_token_reads_is_not_listed_for_it() {
+    let dir = TempDir::new("pending-none");
+    let root = KeyPair::new();
+    let mut served = start(&dir, |server| server.public_key(root.public()));
+    let client = &mut served.client;
+
+    // Player 7's gems changed there, and player 8's; player 9's did not.
+    client.auth(&reads(&root, "player/9/"));
+    let nobodys = client.ask(&["UMBRA.PENDING"]);
+    client.auth(&reads(&root, "player/8/"));
+    let others = fields(&client.ask(&["UMBRA.PENDING"]), "branch");
+
+    assert_eq!(nobodys, Resp::Array(Vec::new()));
+    assert_eq!(others, [BRANCH]);
+}
+
+/// A commit's id names no branch, so the token is asked about every
+/// branch before the id is looked up. A token kept off a branch is told
+/// the same of an id there is and one there is not, and of a name that is
+/// neither a branch nor a commit: told `unknown` only of the ones there
+/// are not, it could tell which commits exist.
+#[test]
+fn a_token_kept_off_a_branch_cannot_tell_which_commits_there_are() {
+    let dir = TempDir::new("diff-ids");
+    let root = KeyPair::new();
+    let mut served = start(&dir, |server| server.public_key(root.public()));
+    let main_head = served.main_head.clone();
+    let client = &mut served.client;
+    let off_branch = "NOPERM the token does not reach a branch this request touches";
+    client.auth(&kept_to(&root, r#"check if branch("agent/support");"#));
+
+    for name in [
+        main_head.as_str(),
+        "000000000000",
+        "no/such/branch",
+        "main~99",
+    ] {
+        for (from, to) in [(name, BRANCH), (BRANCH, name)] {
+            assert_eq!(
+                client.refusal(&["UMBRA.DIFF", from, to]),
+                off_branch,
+                "{from}..{to}"
+            );
+        }
+    }
+    // Steps back along the token's own branch name that branch only, and
+    // there an unknown one is said to be unknown.
+    let unknown = client.refusal(&["UMBRA.DIFF", "agent/support~99", BRANCH]);
+    assert!(unknown.starts_with("ERR "), "{unknown}");
+}

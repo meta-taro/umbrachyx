@@ -613,6 +613,35 @@ fn a_diff_shows_no_value_from_a_side_the_token_cannot_read() {
     }
 }
 
+/// A commit's id names no branch, so the token is asked about every
+/// branch before the id is looked up: a token kept off a branch is told
+/// the same of an id there is and of one there is not, and cannot tell
+/// which commits exist.
+#[test]
+fn a_token_kept_off_a_branch_cannot_tell_which_commits_there_are() {
+    let dir = TempDir::new("diff-ids");
+    let main_head = main_moved_on(&dir)
+        .head(MAIN_BRANCH)
+        .map(|id| umbrachyx::store::short(&id))
+        .expect("main has commits");
+    let root = KeyPair::new();
+    let token = kept_to(&root, r#"check if branch("agent/support");"#);
+    let mut agent = Agent::start(open(&dir.log()), &token, root.public());
+    let off_branch = "refused: the token does not reach a branch this request touches";
+
+    for name in [
+        main_head.as_str(),
+        "000000000000",
+        "no/such/branch",
+        "main~99",
+    ] {
+        for (from, to) in [(name, BRANCH), (BRANCH, name)] {
+            let refusal = agent.refused("diff", json!({"from": from, "to": to}));
+            assert_eq!(refusal, off_branch, "{from}..{to}");
+        }
+    }
+}
+
 /// A token that reads every branch, as issued, still diffs by any name.
 #[test]
 fn a_token_that_reads_both_sides_is_shown_both() {

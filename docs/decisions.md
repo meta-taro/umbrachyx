@@ -1225,7 +1225,12 @@ checker to hold the shared secret that mints tokens.
     Others may write to the branch a token writes to. For a token that
     may not approve, `keys` and `tables` of its branch's change count
     and name only the keys it may read, and `authors` names only its
-    own holder. Still of the whole change, and so shared by whoever
+    own holder; a change none of whose keys it reads is not listed for
+    it at all. Counting asks the store for the keys of the change each
+    time such a token asks, on the thread that writes commits, which
+    costs the size of the change and holds writes back that long: a
+    known cost, paid only for tokens that may not approve. Still of the
+    whole change, and so shared by whoever
     shares a branch: the reason of its latest commit (`why`), when its
     first and latest commits were made, its head and base, and whether
     it conflicts or `main` moved; and of each decision on the branch,
@@ -1253,7 +1258,10 @@ checker to hold the shared secret that mints tokens.
     included; whether a branch has more commits than the page
     `UMBRA.LOG` looked at; whether a name given to `UMBRA.DIFF` or
     `UMBRA.CELLS` is a branch or a commit there is, since an unknown
-    one is said to be unknown before anything is left out; and how long
+    one is said to be unknown before anything is left out (a token kept
+    off a branch is asked about the branches first, and a commit's id
+    stands for every branch, so it is refused the same whether or not
+    the commit exists); and how long
     an answer takes. From a token that may approve, nothing of a change
     waiting is hidden, the tables and key counts outside its own prefix
     included. A token to which its holder appended a check of a shape

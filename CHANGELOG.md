@@ -12,9 +12,10 @@
   cannot read, and a `SCAN` cursor, `next` and `more` count only its
   keys. `UMBRA.PENDING` and `UMBRA.DECISIONS` show a token that may
   approve everything and any other token its own branch's, with the
-  keys and tables of a change counted as far as that token reads. A
-  token its holder kept off a branch is refused a listing of it whatever
-  the branch holds. An expired token is refused. **A `SET` with `NX`,
+  keys and tables of a change counted as far as that token reads, and a
+  change it reads no key of not listed. A token its holder kept off a
+  branch is refused a listing of it whatever the branch holds, and a
+  diff by a commit's id whether or not the commit exists. An expired token is refused. **A `SET` with `NX`,
   `XX`, `IFEQ` or `GET` now needs a token that reads the key as well as
   writes it** (`NOPERM` otherwise): whether such a write is made says
   what the key holds, and a token that only writes learned values that

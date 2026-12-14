@@ -249,6 +249,17 @@ fn diff<S: Storage, C: Clock>(session: &Session<S, C>, arguments: &Value) -> Out
     let limit = paging::limit(arguments)?;
     let after = paging::diff_after(arguments)?;
     let store = &session.store;
+    // The branches the names stand for, and the token asked about them,
+    // before either name is looked up or any change looked at: a token
+    // kept off a side is refused whether or not a commit of that name
+    // exists, and whether or not a key of its own changed.
+    let mut sides = branches_of(session, from_name);
+    for branch in branches_of(session, to_name) {
+        if !sides.contains(&branch) {
+            sides.push(branch);
+        }
+    }
+    session.reads().reaches(&sides).map_err(refused)?;
     let named_from = store.resolve(from_name).map_err(|e| e.to_string())?;
     let named_to = store.resolve(to_name).map_err(|e| e.to_string())?;
     let (from, to) = match &after {
@@ -261,18 +272,9 @@ fn diff<S: Storage, C: Clock>(session: &Session<S, C>, arguments: &Value) -> Out
         }
         Some(_) => return Err(paging::not_this_calls_cursor()),
     };
-    let mut sides = branches_of(session, from_name);
-    for branch in branches_of(session, to_name) {
-        if !sides.contains(&branch) {
-            sides.push(branch);
-        }
-    }
     let changes = store
         .diff(Some(&from), Some(&to))
         .map_err(|e| e.to_string())?;
-    // Before any change is looked at: a token kept off a side is refused
-    // whether or not a key of its own changed.
-    session.reads().reaches(&sides).map_err(refused)?;
     let last_key = after.as_ref().map(|cursor| cursor.last_key.as_slice());
     let (page, next_key) = diff_page(session, &sides, &changes, last_key, limit)?;
     let next = next_key.map(|key| {
