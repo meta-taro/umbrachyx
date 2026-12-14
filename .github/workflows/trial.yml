@@ -1,0 +1,72 @@
+# Trial only, not for merging (#68): the change that makes a new key cost
+# the tree less, before and after, and the rest trial on top of it, on one
+# x86 runner in turn, with Valkey (appendfsync always) beside them.
+name: trial
+
+on:
+  push:
+    branches: ['trial/**']
+
+permissions:
+  contents: read
+
+jobs:
+  trial:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Build
+        run: |
+          mkdir -p "$RUNNER_TEMP/b"
+          build() {
+            local name="$1" ref="$2" patch="${3:-}"
+            git worktree add -q "$RUNNER_TEMP/src-$name" "$ref"
+            if [ -n "$patch" ]; then git -C "$RUNNER_TEMP/src-$name" apply "$GITHUB_WORKSPACE/$patch"; fi
+            (cd "$RUNNER_TEMP/src-$name" && CARGO_TARGET_DIR="$RUNNER_TEMP/target" cargo build -q --release -p umbrachyx)
+            mkdir -p "$RUNNER_TEMP/b/$name/bin"
+            cp "$RUNNER_TEMP/target/release/umbrachyx" "$RUNNER_TEMP/b/$name/bin/"
+          }
+          build before 1f5c8ce
+          build after HEAD
+          build resting HEAD bench/results/2026-12-11-a-new-key-costs-the-tree-less/rest-trial.patch
+      - name: Valkey
+        run: |
+          git clone --quiet --depth 1 --branch 9.1.3 https://github.com/valkey-io/valkey.git "$RUNNER_TEMP/valkey"
+          make -C "$RUNNER_TEMP/valkey" -j"$(nproc)" BUILD_TLS=no >/dev/null
+          echo "$RUNNER_TEMP/valkey/src" >> "$GITHUB_PATH"
+      - name: Machine
+        run: |
+          mkdir -p out
+          lscpu | grep -E '^(Model name|CPU\(s\)|Thread|Core)' | tee out/machine.txt
+          df -h "$RUNNER_TEMP" | tee -a out/machine.txt
+      - name: Disk
+        run: |
+          b="$RUNNER_TEMP/b"
+          TMPDIR="$RUNNER_TEMP" bash bench/trial-tree-ab.sh 3 "$b/before/bin/umbrachyx" "$b/after/bin/umbrachyx" "$b/resting/bin/umbrachyx" | tee out/disk.csv
+      - name: Memory
+        run: |
+          b="$RUNNER_TEMP/b"
+          TMPDIR=/dev/shm bash bench/trial-tree-ab.sh 3 "$b/before/bin/umbrachyx" "$b/after/bin/umbrachyx" "$b/resting/bin/umbrachyx" | tee out/memory.csv
+      - name: Valkey rows
+        run: |
+          value=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+          for round in 1 2 3; do
+            d="$(mktemp -d -p "$RUNNER_TEMP")"
+            valkey-server --port 6395 --dir "$d" --save '' --appendonly yes --appendfsync always --daemonize yes >/dev/null
+            until valkey-cli -p 6395 ping >/dev/null 2>&1; do sleep 0.1; done
+            valkey-benchmark -p 6395 -n 1000000 -r 1000000 -c 50 -P 64 -q SET key:__rand_int__ "$value" >/dev/null 2>&1
+            for clients in 8 64; do
+              rate="$(valkey-benchmark -p 6395 -r 1000000 --csv -n 200000 -c "$clients" SET key:__rand_int__ "$value" 2>/dev/null | grep -v '"test"' | cut -d, -f2 | tr -d '"')"
+              echo "$round,valkey-always,set-c$clients,$rate" | tee -a out/valkey.csv
+            done
+            valkey-cli -p 6395 shutdown nosave >/dev/null 2>&1 || true
+            rm -rf "$d"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: trial
+          path: out
