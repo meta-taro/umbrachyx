@@ -1,0 +1,63 @@
+# Trial only, not for merging (#68): only one serving thread at a time
+# stays awake looking for work, beside every thread doing so and none,
+# on one x86 runner in turn, Valkey beside them.
+name: trial
+
+on:
+  push:
+    branches: ['trial/**']
+
+permissions:
+  contents: read
+
+jobs:
+  trial:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build
+        run: |
+          cargo build -q --release -p umbrachyx
+          b="$RUNNER_TEMP/b"; mkdir -p "$b"
+          cp target/release/umbrachyx "$b/trial-umbrachyx"
+          variant() {
+            mkdir -p "$b/$1/bin"
+            printf '#!/bin/sh\n%s exec %s "$@"\n' "$2" "$b/trial-umbrachyx" > "$b/$1/bin/umbrachyx"
+            chmod +x "$b/$1/bin/umbrachyx"
+          }
+          variant base ""
+          variant one "UMBRACHYX_TRIAL_ONE_SPINNER=1"
+          variant stay0 "UMBRACHYX_TRIAL_STAY_AWAKE_US=0"
+          variant one200 "UMBRACHYX_TRIAL_ONE_SPINNER=1 UMBRACHYX_TRIAL_STAY_AWAKE_US=200"
+      - name: Valkey
+        run: |
+          git clone --quiet --depth 1 --branch 9.1.3 https://github.com/valkey-io/valkey.git "$RUNNER_TEMP/valkey"
+          make -C "$RUNNER_TEMP/valkey" -j"$(nproc)" BUILD_TLS=no >/dev/null
+          echo "$RUNNER_TEMP/valkey/src" >> "$GITHUB_PATH"
+      - name: Disk
+        run: |
+          mkdir -p out
+          lscpu | grep -E '^(Model name|CPU\(s\)|Thread|Core)' | tee out/machine.txt
+          b="$RUNNER_TEMP/b"
+          TMPDIR="$RUNNER_TEMP" bash bench/trial-spinner-ab.sh 3 "$b/base/bin/umbrachyx" "$b/one/bin/umbrachyx" "$b/stay0/bin/umbrachyx" "$b/one200/bin/umbrachyx" | tee out/disk.csv
+      - name: Valkey rows
+        run: |
+          value=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+          for round in 1 2 3; do
+            d="$(mktemp -d -p "$RUNNER_TEMP")"
+            valkey-server --port 6395 --dir "$d" --save '' --appendonly yes --appendfsync always --daemonize yes >/dev/null
+            until valkey-cli -p 6395 ping >/dev/null 2>&1; do sleep 0.1; done
+            valkey-benchmark -p 6395 -n 1000000 -r 1000000 -c 50 -P 64 -q SET key:__rand_int__ "$value" >/dev/null 2>&1
+            for clients in 8 64; do
+              rate="$(valkey-benchmark -p 6395 -r 1000000 --csv -n 200000 -c "$clients" SET key:__rand_int__ "$value" 2>/dev/null | grep -v '"test"' | cut -d, -f2 | tr -d '"')"
+              echo "$round,valkey-always,set-c$clients,$rate" | tee -a out/valkey.csv
+            done
+            valkey-cli -p 6395 shutdown nosave >/dev/null 2>&1 || true
+            rm -rf "$d"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: trial
+          path: out

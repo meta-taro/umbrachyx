@@ -36,6 +36,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, Read, Write};
 use std::net::TcpStream as StdStream;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::thread;
@@ -77,6 +78,24 @@ const STAY_AWAKE: Duration = Duration::from_micros(50);
 /// the client could use to send its next request: pinned to one
 /// processor, one client got about 90,000 `GET`s a second from a thread
 /// that looked first and 130,000 or more from one that slept at once.
+/// Trial only (#68): with `UMBRACHYX_TRIAL_ONE_SPINNER=1`, only one
+/// serving thread at a time stays awake looking for work; the others
+/// sleep at once.
+static SPINNING: AtomicBool = AtomicBool::new(false);
+
+fn trial_one_spinner() -> bool {
+    std::env::var("UMBRACHYX_TRIAL_ONE_SPINNER").is_ok_and(|value| value == "1")
+}
+
+/// Trial only: `UMBRACHYX_TRIAL_STAY_AWAKE_US` overrides how long a
+/// serving thread stays awake.
+fn trial_stay_awake(chosen: Duration) -> Duration {
+    std::env::var("UMBRACHYX_TRIAL_STAY_AWAKE_US")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .map_or(chosen, Duration::from_micros)
+}
+
 fn stay_awake_with(processors: usize) -> Duration {
     if processors > 1 {
         STAY_AWAKE
@@ -232,7 +251,10 @@ pub(super) fn spawn(server: Server, number: usize) -> io::Result<Handle> {
         awaiting: HashSet::new(),
         next_token: 0,
         chunk: vec![0; READ_CHUNK],
-        stay_awake: stay_awake_with(thread::available_parallelism().map_or(1, usize::from)),
+        stay_awake: trial_stay_awake(stay_awake_with(
+            thread::available_parallelism().map_or(1, usize::from),
+        )),
+        one_spinner: trial_one_spinner(),
     };
     thread::Builder::new()
         .name(format!("resp loop {number}"))
@@ -308,6 +330,8 @@ struct Loop {
     chunk: Vec<u8>,
     /// How long to keep looking for more before sleeping.
     stay_awake: Duration,
+    /// Trial only: whether only one serving thread may stay awake at once.
+    one_spinner: bool,
 }
 
 impl Loop {
@@ -352,15 +376,37 @@ impl Loop {
         if has_work {
             return self.poll.poll(events, Some(Duration::ZERO));
         }
+        if self.one_spinner {
+            if SPINNING
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+            {
+                return self.poll.poll(events, None);
+            }
+            let looked = self.stay_awake_looking(events);
+            SPINNING.store(false, Ordering::Release);
+            if looked? {
+                return Ok(());
+            }
+            return self.poll.poll(events, None);
+        }
+        if self.stay_awake_looking(events)? {
+            return Ok(());
+        }
+        self.poll.poll(events, None)
+    }
+
+    /// Looks for events for `stay_awake`; true once some arrived.
+    fn stay_awake_looking(&mut self, events: &mut Events) -> io::Result<bool> {
         let idle_since = Instant::now();
         while idle_since.elapsed() < self.stay_awake {
             self.poll.poll(events, Some(Duration::ZERO))?;
             if !events.is_empty() {
-                return Ok(());
+                return Ok(true);
             }
             std::hint::spin_loop();
         }
-        self.poll.poll(events, None)
+        Ok(false)
     }
 
     /// Delivers what was written, reads, and replies, for each ready
