@@ -127,6 +127,14 @@ impl Queued {
     }
 }
 
+/// Trial only (#68): a duration in microseconds from the environment.
+fn trial_us(name: &str) -> Option<Duration> {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .map(Duration::from_micros)
+}
+
 /// Starts the thread that writes the commits the serving threads queue,
 /// and wakes them once each group is durable. It also keeps the promise
 /// of plain-async tables: a put answered before it was on disk is written
@@ -142,8 +150,12 @@ pub(super) fn spawn_writer(
         .spawn(move || {
             // When the oldest put not yet on disk must be.
             let mut due: Option<Instant> = None;
+            let gather = trial_us("UMBRACHYX_TRIAL_GATHER_US");
             loop {
                 queued.wait(due);
+                if let Some(gather) = gather {
+                    thread::sleep(gather);
+                }
                 writer.write_queued();
                 for waker in &wakers {
                     // A failed wake leaves the replies for the next one.
@@ -353,12 +365,22 @@ impl Loop {
             return self.poll.poll(events, Some(Duration::ZERO));
         }
         let idle_since = Instant::now();
-        while idle_since.elapsed() < self.stay_awake {
+        static STAY: std::sync::OnceLock<Option<Duration>> = std::sync::OnceLock::new();
+        static YIELDS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let stay_awake = STAY
+            .get_or_init(|| trial_us("UMBRACHYX_TRIAL_STAY_AWAKE_US"))
+            .unwrap_or(self.stay_awake);
+        let yields = *YIELDS.get_or_init(|| trial_us("UMBRACHYX_TRIAL_YIELD").is_some());
+        while idle_since.elapsed() < stay_awake {
             self.poll.poll(events, Some(Duration::ZERO))?;
             if !events.is_empty() {
                 return Ok(());
             }
-            std::hint::spin_loop();
+            if yields {
+                thread::yield_now();
+            } else {
+                std::hint::spin_loop();
+            }
         }
         self.poll.poll(events, None)
     }
