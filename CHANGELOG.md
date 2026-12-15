@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **A serving thread with 32 or more connections waiting for their
+  `SET`s to be written sleeps instead of looking for more work.** The
+  thread that writes wakes it when the replies are ready. On 4-processor
+  x86 CI runners, with the log on disk, 64 and 128 clients that wait for
+  each reply were served 4 to 13% faster, and from 128 clients the server
+  used 12 to 25% less processor time; 8 to 32 clients were served as
+  before. `docs/decisions.md`, under the serving threads.
 - **Reads over the Redis protocol ask the token too.** A connection that
   sent `AUTH` is answered what its token may read, as the MCP session
   answers the same token; until now `AUTH` bound only its writes, and it

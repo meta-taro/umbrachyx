@@ -1,0 +1,14 @@
+# started on Tue Dec 15 02:25:01 2026
+
+14289,,syscalls:sys_enter_fdatasync,12109850062,100.00,,
+1,,syscalls:sys_enter_fsync,12109850062,100.00,,
+41408,,syscalls:sys_enter_write,12109850062,100.00,,
+0,,syscalls:sys_enter_pwrite64,12109850062,100.00,,
+0,,syscalls:sys_enter_writev,12109850062,100.00,,
+9447415,,syscalls:sys_enter_epoll_wait,12109850062,100.00,,
+0,,syscalls:sys_enter_read,12109850062,100.00,,
+200034,,syscalls:sys_enter_recvfrom,12109850062,100.00,,
+200001,,syscalls:sys_enter_sendto,12109850062,100.00,,
+250587,,syscalls:sys_enter_futex,12109850062,100.00,,
+70586,,context-switches,12109850062,100.00,,
+12109.85,msec,task-clock,12109850062,100.00,,

@@ -85,6 +85,28 @@ fn stay_awake_with(processors: usize) -> Duration {
     }
 }
 
+/// How many of a serving thread's connections may wait for their `SET`s
+/// to be written before the thread stops looking for more and sleeps at
+/// once. What they wait for comes from the thread that writes, which wakes
+/// this one; looking meanwhile only takes processor time from it and from
+/// the thread that fills the tree. On a 4-processor x86 machine, with the
+/// log on disk, sleeping from 32 left the rates from 8 to 32 clients
+/// where they were, served 64 and 128 clients 4 to 13% faster, and used
+/// 12 to 25% less processor time from 128. From 1 it lost a third of
+/// the rate from 8 clients, and from 8 a tenth from 64.
+const AWAITED_TO_SLEEP: usize = 32;
+
+/// How long a serving thread keeps looking for more before it sleeps,
+/// with `awaited` of its connections waiting for their `SET`s to be
+/// written.
+fn stay_awake_while(awaited: usize, stay_awake: Duration) -> Duration {
+    if awaited >= AWAITED_TO_SLEEP {
+        Duration::ZERO
+    } else {
+        stay_awake
+    }
+}
+
 /// Whether a socket that gave less than was asked for can be left without
 /// reading it again until it says it would block. On Unix every arrival is
 /// a new event, so the second read, one system call a request, is saved.
@@ -352,8 +374,9 @@ impl Loop {
         if has_work {
             return self.poll.poll(events, Some(Duration::ZERO));
         }
+        let stay_awake = stay_awake_while(self.awaiting.len(), self.stay_awake);
         let idle_since = Instant::now();
-        while idle_since.elapsed() < self.stay_awake {
+        while idle_since.elapsed() < stay_awake {
             self.poll.poll(events, Some(Duration::ZERO))?;
             if !events.is_empty() {
                 return Ok(());
@@ -681,5 +704,27 @@ mod tests {
         assert_eq!(stay_awake_with(1), Duration::ZERO);
         assert_eq!(stay_awake_with(2), STAY_AWAKE);
         assert_eq!(stay_awake_with(64), STAY_AWAKE);
+    }
+
+    #[test]
+    fn a_thread_sleeps_at_once_while_many_of_its_connections_await_the_disk() {
+        assert_eq!(stay_awake_while(0, STAY_AWAKE), STAY_AWAKE);
+        assert_eq!(
+            stay_awake_while(AWAITED_TO_SLEEP - 1, STAY_AWAKE),
+            STAY_AWAKE
+        );
+        assert_eq!(
+            stay_awake_while(AWAITED_TO_SLEEP, STAY_AWAKE),
+            Duration::ZERO
+        );
+        assert_eq!(
+            stay_awake_while(10 * AWAITED_TO_SLEEP, STAY_AWAKE),
+            Duration::ZERO
+        );
+    }
+
+    #[test]
+    fn a_thread_that_never_stays_awake_does_not_start_to() {
+        assert_eq!(stay_awake_while(0, Duration::ZERO), Duration::ZERO);
     }
 }

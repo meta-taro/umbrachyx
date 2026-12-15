@@ -1426,6 +1426,28 @@ checker to hold the shared secret that mints tokens.
     slept at once; with two processors, about 85,000 against 53,000 the
     other way. **Look again** at
     the count on machines whose processors are whole cores.
+  - **A thread with 32 or more connections waiting for their `SET`s to
+    be written sleeps at once.** What those connections wait for comes
+    from the thread that writes, which wakes the serving thread when it
+    is there; looking meanwhile only takes processors from it and from
+    the thread that fills the tree. Measured on 4-processor x86 runners
+    of the public CI, log on their disk, against the server as it was
+    and Valkey 9.1.3 with `appendfsync always`
+    ([`bench/results/2026-12-15-serving-threads-sleep-while-the-disk-works/`](../bench/results/2026-12-15-serving-threads-sleep-while-the-disk-works/)):
+    the server looked for work 27 to 83 times a `SET` and used 21 to
+    42 µs of processor time for one, where Valkey used 6 to 13. From 32
+    connections waiting, the rates from 8 to 32 clients were where they
+    were, 64 and 128 clients were served 4 to 13% faster on the runner
+    whose rounds agreed, and from 128 clients the server used 12 to 25%
+    less processor time on all three. Sleeping from 1 lost about a
+    third of the rate from 8 clients, and from 8 a tenth from 64.
+    Putting more `SET`s behind each sync instead, by having the writing
+    thread wait 100 or 300 µs before it writes, did not raise the rates
+    from 64 and 128 clients and halved or more the rate from 8. Valkey
+    still answered 128 clients about 15% faster there. The count is
+    per thread and was measured with two; **look again** on the release
+    machine and where a thread serves many fewer or many more
+    connections.
   - **It replaced a thread per connection**, which was the simplest
     design and added no dependency, and which was woken for every request
     and put back to sleep after it. In a two-processor Linux virtual
