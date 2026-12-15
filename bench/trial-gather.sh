@@ -9,15 +9,16 @@ set -uo pipefail
 bin="$1"; out="$2"; mkdir -p "$out"
 port=6396; value=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; keys=1000000; sets=200000
 events=syscalls:sys_enter_fdatasync,syscalls:sys_enter_fsync,syscalls:sys_enter_epoll_wait,context-switches,task-clock
-variants=(base sleep yield gather100 gather300)
+variants=(base sleep below1 below8 below32)
 
 env_of() {
   case "$1" in
     base) echo "" ;;
     sleep) echo "UMBRACHYX_TRIAL_STAY_AWAKE_US=0" ;;
     yield) echo "UMBRACHYX_TRIAL_YIELD=1" ;;
-    gather100) echo "UMBRACHYX_TRIAL_GATHER_US=100" ;;
-    gather300) echo "UMBRACHYX_TRIAL_GATHER_US=300" ;;
+    below1) echo "UMBRACHYX_TRIAL_SPIN_IF_AWAITING_BELOW=1" ;;
+    below8) echo "UMBRACHYX_TRIAL_SPIN_IF_AWAITING_BELOW=8" ;;
+    below32) echo "UMBRACHYX_TRIAL_SPIN_IF_AWAITING_BELOW=32" ;;
   esac
 }
 
@@ -35,7 +36,7 @@ count() {
 rows() {
   local name="$1" pid="$2" round="$3"
   valkey-benchmark -p "$port" -n "$keys" -r "$keys" -c 50 -P 64 -q SET "key:__rand_int__" "$value" >/dev/null 2>&1
-  for clients in 8 64 128; do count "$name" "$pid" "$clients" "$round"; done
+  for clients in 8 16 64 128; do count "$name" "$pid" "$clients" "$round"; done
 }
 
 for round in 1 2; do

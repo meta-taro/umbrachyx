@@ -364,6 +364,16 @@ impl Loop {
         if has_work {
             return self.poll.poll(events, Some(Duration::ZERO));
         }
+        static SPIN_BELOW: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+        let spin_below = *SPIN_BELOW.get_or_init(|| {
+            std::env::var("UMBRACHYX_TRIAL_SPIN_IF_AWAITING_BELOW")
+                .ok()
+                .and_then(|v| v.parse().ok())
+        });
+        if spin_below.is_some_and(|below| self.awaiting.len() >= below) {
+            // The writer wakes this thread when the commits are written.
+            return self.poll.poll(events, None);
+        }
         let idle_since = Instant::now();
         static STAY: std::sync::OnceLock<Option<Duration>> = std::sync::OnceLock::new();
         static YIELDS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
