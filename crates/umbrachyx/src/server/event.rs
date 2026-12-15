@@ -370,7 +370,16 @@ impl Loop {
                 .ok()
                 .and_then(|v| v.parse().ok())
         });
-        if spin_below.is_some_and(|below| self.awaiting.len() >= below) {
+        static ALL_MIN: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+        let all_min = *ALL_MIN.get_or_init(|| {
+            std::env::var("UMBRACHYX_TRIAL_SLEEP_IF_ALL_AWAIT_MIN")
+                .ok()
+                .and_then(|v| v.parse().ok())
+        });
+        let all_await = all_min.is_some_and(|min| {
+            self.awaiting.len() >= min && self.awaiting.len() >= self.connections.len()
+        });
+        if all_await || spin_below.is_some_and(|below| self.awaiting.len() >= below) {
             // The writer wakes this thread when the commits are written.
             return self.poll.poll(events, None);
         }
