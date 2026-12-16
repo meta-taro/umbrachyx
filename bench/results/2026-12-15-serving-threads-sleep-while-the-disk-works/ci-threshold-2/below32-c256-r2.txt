@@ -1,0 +1,7 @@
+# started on Tue Dec 15 06:11:11 2026
+
+15141,,syscalls:sys_enter_fdatasync,6151376393,100.00,,
+2,,syscalls:sys_enter_fsync,6151376393,100.00,,
+1180959,,syscalls:sys_enter_epoll_wait,6151376393,100.00,,
+166538,,context-switches,6151376393,100.00,,
+6151.38,msec,task-clock,6151376393,100.00,,
