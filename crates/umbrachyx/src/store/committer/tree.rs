@@ -145,9 +145,22 @@ impl TreeHand {
         is_idle: bool,
     ) -> Option<Entering> {
         let waiting = store.cells_waiting();
-        if waiting >= ENTER_TOGETHER || (is_idle && waiting > 0) {
+        if waiting >= ENTER_TOGETHER || (is_idle && waiting >= trial_enter_min()) {
             return store.hand_cells_over();
         }
         None
     }
+}
+
+/// Trial only (#68): how many cells must wait before they are handed
+/// over with nothing queued.
+fn trial_enter_min() -> usize {
+    static MIN: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *MIN.get_or_init(|| {
+        std::env::var("UMBRACHYX_TRIAL_ENTER_MIN")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(1)
+            .max(1)
+    })
 }
