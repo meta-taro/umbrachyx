@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **A write copies less of the tree.** A child of an internal node held
+  its node and that node's last key, each counted; it now holds only the
+  node, and the parent's key index, which lookups already route by,
+  holds the keys. A write that changes one key copies, and later drops,
+  about 32 counted things per internal node above it instead of 64. On
+  a laptop a history commit in groups of 16 took about a tenth less
+  time when every write overwrote a key and about a twentieth less with
+  new keys among them; node hashes and the tree's shape are unchanged
+  (#68).
 - **A serving thread with 32 or more connections waiting for their
   `SET`s to be written sleeps instead of looking for more work.** The
   thread that writes wakes it when the replies are ready. On 4-processor

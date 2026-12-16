@@ -29,17 +29,28 @@ pub(super) enum Node {
     },
 }
 
+/// A node under an internal node: one counted pointer and nothing more.
+///
+/// Every write makes a new copy of each internal node above the keys it
+/// changes, and the old copy goes when the version holding it does. Each
+/// child copied is counted up, and down again when the old copy goes;
+/// lookups route by the parent's key index, not by the children. A
+/// child's last key is found by going down to its last leaf, which only
+/// cutting and merging nodes do.
 #[derive(Debug, Clone)]
 pub(super) struct Child {
-    /// The largest key under this child, to route lookups without reading it.
-    pub last_key: Bytes,
     pub node: Arc<Node>,
 }
 
 impl Child {
     pub fn of(node: Arc<Node>) -> Self {
-        let last_key = node.last_key().expect("only the root can be empty").clone();
-        Self { last_key, node }
+        debug_assert!(node.last_key().is_some(), "only the root can be empty");
+        Self { node }
+    }
+
+    /// The largest key under this child.
+    pub fn last_key(&self) -> &Bytes {
+        self.node.last_key().expect("only the root can be empty")
     }
 }
 
@@ -250,7 +261,7 @@ impl Node {
     pub fn last_key(&self) -> Option<&Bytes> {
         match self {
             Self::Leaf { leaf, .. } => leaf.keys().last(),
-            Self::Internal { children, .. } => children.last().map(|child| &child.last_key),
+            Self::Internal { children, .. } => children.last().map(Child::last_key),
         }
     }
 
@@ -308,7 +319,7 @@ fn cut_into_leaves<'a>(
 
 /// Cuts the children of `level` into nodes of that level.
 pub(super) fn split_internal(children: Vec<Child>, level: u32) -> Vec<Arc<Node>> {
-    cut_after(children, |child| ends_node(&child.last_key, level))
+    cut_after(children, |child| ends_node(child.last_key(), level))
         .into_iter()
         .map(Node::internal)
         .collect()
@@ -611,7 +622,7 @@ impl KeyIndex {
         first.iter().zip(last).take_while(|(a, b)| a == b).count()
     }
 
-    fn key(&self, index: usize) -> &[u8] {
+    pub fn key(&self, index: usize) -> &[u8] {
         let start = index
             .checked_sub(1)
             .map_or(0, |before| self.ends[before] as usize);
@@ -653,9 +664,8 @@ impl Node {
             Self::Leaf { leaf, .. } => leaf.index(),
             Self::Internal {
                 children, index, ..
-            } => {
-                index.get_or_init(|| Arc::new(KeyIndex::new(children.iter().map(|c| &*c.last_key))))
-            }
+            } => index
+                .get_or_init(|| Arc::new(KeyIndex::new(children.iter().map(|c| &**c.last_key())))),
         }
     }
 }

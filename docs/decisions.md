@@ -657,6 +657,26 @@ checker to hold the shared secret that mints tokens.
   **Look again if** memory per key matters more than writes from many
   clients, or if another common machine shows the laptop's loss over
   the Redis protocol.
+- **A child of an internal node is one counted pointer** (measured on
+  a laptop; taken). A child held its node and the node's last key, both
+  counted: copying an internal node of about 32 children, which a write
+  does for each one above the keys it changes, counted 64 things up, and
+  dropping the old copy counted them down. Under `SET`s from 128 clients
+  that wait for each reply, on an x86 CI runner, dropping internal nodes
+  was 4% of the server's processor time and copying them about as much
+  more, all on the thread that puts cells into the tree. A parent's key
+  index already holds its children's last keys, and lookups route by
+  it, so the child keeps only the node; cutting and merging, which need
+  a child's last key, go down to its last leaf. Node hashes and the
+  tree's shape are what they were. Measured in turn with the code
+  before it on an Apple M4 (`cargo run --release --example commit_cost
+  -- 1000000 300000 sealed 16 <waiting> <among>`), three rounds each, a
+  history commit with groups of 16 went from 3.09–3.64 µs to 2.69–3.01
+  with every write an overwrite, from 3.94–4.27 to 3.67–3.69 with new
+  keys among them, and with 8,192 cells entering the tree together from
+  2.42–2.47 to 2.32–2.33 (overwrites) and from 3.15–3.84 to 3.17–3.38
+  (new keys). **Look again on the release machine** when it next
+  measures a release.
 - **The `aes` crate is held at 0.9.2** (measured, taken). From 0.9.3 it
   uses 256- and 512-bit registers wherever the processor has them, and
   copies its fifteen round keys into them at the start of every call.
