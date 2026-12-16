@@ -675,8 +675,14 @@ checker to hold the shared secret that mints tokens.
   with every write an overwrite, from 3.94–4.27 to 3.67–3.69 with new
   keys among them, and with 8,192 cells entering the tree together from
   2.42–2.47 to 2.32–2.33 (overwrites) and from 3.15–3.84 to 3.17–3.38
-  (new keys). **Look again on the release machine** when it next
-  measures a release.
+  (new keys). **Over the Redis protocol on an x86 CI runner it changed
+  nothing measurable**: the server and the commit before it, in turn,
+  three rounds on an AMD EPYC 7763 with the log on disk, served 8, 64,
+  128 and 256 clients that wait for each reply within 2% of each other
+  (5% at 8 clients, either way between rounds) and used the same
+  processor time. There the tree is not what holds the rate. It is kept
+  for the laptop's gain and the smaller nodes. **Look again on the
+  release machine** when it next measures a release.
 - **The `aes` crate is held at 0.9.2** (measured, taken). From 0.9.3 it
   uses 256- and 512-bit registers wherever the processor has them, and
   copies its fifteen round keys into them at the start of every call.

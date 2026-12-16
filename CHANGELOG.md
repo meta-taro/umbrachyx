@@ -9,8 +9,9 @@
   about 32 counted things per internal node above it instead of 64. On
   a laptop a history commit in groups of 16 took about a tenth less
   time when every write overwrote a key and about a twentieth less with
-  new keys among them; node hashes and the tree's shape are unchanged
-  (#68).
+  new keys among them. Over the Redis protocol on an x86 CI runner the
+  rates and processor time did not change measurably. Node hashes and
+  the tree's shape are unchanged (#68).
 - **A serving thread with 32 or more connections waiting for their
   `SET`s to be written sleeps instead of looking for more work.** The
   thread that writes wakes it when the replies are ready. On 4-processor
