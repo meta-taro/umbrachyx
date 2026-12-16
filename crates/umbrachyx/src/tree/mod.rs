@@ -168,7 +168,10 @@ impl Tree {
                 Node::Internal { children, .. } => {
                     // The first child holding a key past `after`; those
                     // before it hold none.
-                    let at = children.partition_point(|child| *child.last_key <= *after);
+                    let at = match node.key_index().search(after) {
+                        Ok(at) => at + 1,
+                        Err(at) => at,
+                    };
                     stack.push((node, at + 1));
                     let Some(child) = children.get(at) else {
                         return Iter { stack };
@@ -280,16 +283,19 @@ fn insert_into<'a>(
                 let at = index.search(first).unwrap_or_else(|at| at).min(last);
                 new_children.extend_from_slice(&children[next..at]);
                 let child = &children[at];
+                // The child's last key, read from the index rather than
+                // by going down to its last leaf.
+                let child_last = index.key(at);
                 let take = if at == last {
                     rest.len()
                 } else {
-                    rest.partition_point(|(key, _)| *key <= child.last_key)
+                    rest.partition_point(|(key, _)| **key <= *child_last)
                 };
                 let (here, after) = rest.split_at(take);
                 let (replaced, count) =
                     insert_into(&child.node, level - 1, here, before.as_deref_mut());
                 ends_are_kept &= count == 0
-                    || matches!(&replaced[..], [one] if one.last_key() == Some(&child.last_key));
+                    || matches!(&replaced[..], [one] if one.last_key().is_some_and(|end| **end == *child_last));
                 new_children.extend(replaced.into_iter().map(Child::of));
                 added += count;
                 rest = after;
@@ -362,7 +368,7 @@ fn remove_from(node: &Node, level: u32, key: &[u8]) -> Option<Vec<Arc<Node>>> {
             Some(cut_leaves(kept))
         }
         Node::Internal { children, .. } => {
-            let index = children.partition_point(|child| *child.last_key < *key);
+            let (Ok(index) | Err(index)) = node.key_index().search(key);
             let child = children.get(index)?;
             let mut replaced = remove_from(&child.node, level - 1, key)?;
             let mut rest = &children[index + 1..];
@@ -474,7 +480,7 @@ mod tests {
             Node::Internal {
                 children, index, ..
             } => (
-                children.iter().map(|c| c.last_key.clone()).collect(),
+                children.iter().map(|c| c.last_key().clone()).collect(),
                 index.get().is_some(),
             ),
             Node::Leaf { .. } => panic!("the tree is too small to have a node above its leaves"),
