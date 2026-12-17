@@ -118,35 +118,67 @@ const HAS_EDGE_ON_ARRIVAL: bool = cfg!(unix);
 /// Whether commits are queued for the thread that writes them.
 #[derive(Default)]
 pub(super) struct Queued {
-    some: Mutex<bool>,
+    state: Mutex<Told>,
     told: Condvar,
 }
 
+#[derive(Default)]
+struct Told {
+    /// Whether something was queued since the thread last looked.
+    some: bool,
+    /// Whether the thread sleeps until told.
+    is_waited_on: bool,
+}
+
 impl Queued {
-    fn tell(&self) {
-        *self.some.lock().unwrap_or_else(PoisonError::into_inner) = true;
-        self.told.notify_one();
+    /// Says something is queued, and wakes the thread if it sleeps, which
+    /// it returns. While it is at work it is not woken: it looks before it
+    /// sleeps again. A wake is a system call even with nobody to wake,
+    /// and the serving threads tell it many times a group.
+    fn tell(&self) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.some = true;
+        let is_waited_on = std::mem::take(&mut state.is_waited_on);
+        drop(state);
+        if is_waited_on {
+            self.told.notify_one();
+        }
+        is_waited_on
     }
 
     /// Sleeps until told, or until `deadline` if there is one.
     fn wait(&self, deadline: Option<Instant>) {
-        let mut some = self.some.lock().unwrap_or_else(PoisonError::into_inner);
-        while !*some {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        while !state.some {
+            state.is_waited_on = true;
             let Some(deadline) = deadline else {
-                some = self.told.wait(some).unwrap_or_else(PoisonError::into_inner);
+                state = self
+                    .told
+                    .wait(state)
+                    .unwrap_or_else(PoisonError::into_inner);
                 continue;
             };
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
+                state.is_waited_on = false;
                 return;
             }
-            some = self
+            state = self
                 .told
-                .wait_timeout(some, left)
+                .wait_timeout(state, left)
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
         }
-        *some = false;
+        state.some = false;
+        state.is_waited_on = false;
+    }
+
+    #[cfg(test)]
+    fn is_waited_on(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_waited_on
     }
 }
 
@@ -801,6 +833,28 @@ mod tests {
             stay_awake_while(10 * AWAITED_TO_SLEEP, STAY_AWAKE),
             Duration::ZERO
         );
+    }
+
+    /// The writing thread is woken only when it sleeps: told while it
+    /// is at work, it finds the queue once it looks again.
+    #[test]
+    fn the_writing_thread_is_woken_only_while_it_sleeps() {
+        let queued = Arc::new(Queued::default());
+        assert!(!queued.tell(), "nobody sleeps, nobody to wake");
+        assert!(!queued.tell(), "told already");
+        queued.wait(None);
+
+        let waiting = {
+            let queued = Arc::clone(&queued);
+            thread::spawn(move || queued.wait(None))
+        };
+        let since = Instant::now();
+        while !queued.is_waited_on() {
+            assert!(since.elapsed() < Duration::from_secs(5), "never slept");
+            thread::yield_now();
+        }
+        assert!(queued.tell(), "it sleeps, so it is woken");
+        waiting.join().expect("woken");
     }
 
     #[test]
