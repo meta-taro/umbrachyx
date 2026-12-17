@@ -167,9 +167,22 @@ pub(super) fn spawn_writer(
             let mut due: Option<Instant> = None;
             loop {
                 queued.wait(due);
-                writer.write_queued();
-                for waker in &wakers {
-                    waker.wake_if_out();
+                let wake = || {
+                    for waker in &wakers {
+                        waker.wake_if_out();
+                    }
+                };
+                // Woken after each group: its replies need not wait for
+                // the groups queued behind it to reach the disk too.
+                let mut has_woken = false;
+                writer.write_queued_then(&mut || {
+                    wake();
+                    has_woken = true;
+                });
+                // Another thread may have written what was queued, for a
+                // question it asked: the replies are ready all the same.
+                if !has_woken {
+                    wake();
                 }
                 due = sync_when_due(&writer, due, sync_every);
             }

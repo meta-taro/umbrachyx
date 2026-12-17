@@ -158,3 +158,19 @@ fn cells_go_in_once_a_commit_never_waited_for_is_written() {
     assert!(comes_to_rest(&writer));
     drop(never_waited);
 }
+
+/// The thread that writes the queue tells whoever waits after each group,
+/// once that group is answered, and not when it wrote nothing.
+#[test]
+fn whoever_writes_the_queue_is_told_after_each_group_it_answered() {
+    let committer = committer();
+    let writer = committer.writer();
+    let mut pending = writer.send(MAIN_BRANCH, set(0, 0), by(0));
+    let mut answered_when_told = Vec::new();
+    writer.write_queued_then(&mut || answered_when_told.push(pending.poll().is_some()));
+    assert_eq!(answered_when_told, [true]);
+
+    let mut times_told = 0;
+    writer.write_queued_then(&mut || times_told += 1);
+    assert_eq!(times_told, 0);
+}
