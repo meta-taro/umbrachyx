@@ -79,6 +79,9 @@ trait Engine: Send + Sync {
     fn write(&self, group: Vec<Job>);
     /// Writes everything queued. The caller holds the turn.
     fn write_queue(&self);
+    /// As `write_queue`, calling `after_each` once each group written is
+    /// answered.
+    fn write_queue_then(&self, after_each: &mut dyn FnMut());
     /// See [`Writer::hold_early`].
     fn hold_early(&self, puts: Vec<Edit>, has_writes_out: bool) -> Result<HeldEarly, Vec<Edit>>;
     /// See [`Writer::puts_held_early`].
@@ -242,12 +245,20 @@ impl<S: Storage, C: Clock> Core<S, C> {
 
     /// Writes everything queued. The caller holds the turn.
     fn write_queue(&self) {
+        self.write_queue_then(&mut || {});
+    }
+
+    /// As [`Core::write_queue`], calling `after_each` once each group
+    /// written is answered: whoever waits for a group need not wait for
+    /// the groups queued behind it to reach the disk too.
+    fn write_queue_then(&self, after_each: &mut dyn FnMut()) {
         loop {
             let group = self.turns.next_group();
             if group.is_empty() {
                 return;
             }
             self.write(group);
+            after_each();
         }
     }
 
@@ -437,6 +448,10 @@ where
 
     fn write_queue(&self) {
         Core::write_queue(self);
+    }
+
+    fn write_queue_then(&self, after_each: &mut dyn FnMut()) {
+        Core::write_queue_then(self, after_each);
     }
 
     fn hold_early(&self, puts: Vec<Edit>, has_writes_out: bool) -> Result<HeldEarly, Vec<Edit>> {
@@ -781,6 +796,13 @@ impl Writer {
     pub fn write_queued(&self) {
         let _turn = self.engine.turns().take_to_write_the_queue();
         self.engine.write_queue();
+    }
+
+    /// As [`Writer::write_queued`], calling `after_each` once each group
+    /// written is answered. Nothing is called if nothing was queued.
+    pub fn write_queued_then(&self, after_each: &mut dyn FnMut()) {
+        let _turn = self.engine.turns().take_to_write_the_queue();
+        self.engine.write_queue_then(after_each);
     }
 
     /// As [`Writer::put`], for puts [`Writer::hold_early`] gave back:

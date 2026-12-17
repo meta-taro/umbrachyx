@@ -36,6 +36,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, Read, Write};
 use std::net::TcpStream as StdStream;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::thread;
@@ -156,7 +157,7 @@ impl Queued {
 pub(super) fn spawn_writer(
     writer: Writer,
     queued: Arc<Queued>,
-    wakers: Vec<Arc<Waker>>,
+    wakers: Vec<ToWake>,
     sync_every: Duration,
 ) -> io::Result<()> {
     thread::Builder::new()
@@ -166,10 +167,22 @@ pub(super) fn spawn_writer(
             let mut due: Option<Instant> = None;
             loop {
                 queued.wait(due);
-                writer.write_queued();
-                for waker in &wakers {
-                    // A failed wake leaves the replies for the next one.
-                    let _ = waker.wake();
+                let wake = || {
+                    for waker in &wakers {
+                        waker.wake_if_out();
+                    }
+                };
+                // Woken after each group: its replies need not wait for
+                // the groups queued behind it to reach the disk too.
+                let mut has_woken = false;
+                writer.write_queued_then(&mut || {
+                    wake();
+                    has_woken = true;
+                });
+                // Another thread may have written what was queued, for a
+                // question it asked: the replies are ready all the same.
+                if !has_woken {
+                    wake();
                 }
                 due = sync_when_due(&writer, due, sync_every);
             }
@@ -224,11 +237,35 @@ fn stop_ahead_of_the_disk(error: &str) -> ! {
 pub(super) struct Handle {
     incoming: Sender<(StdStream, Slot)>,
     waker: Arc<Waker>,
+    has_out: Arc<AtomicBool>,
+}
+
+/// How the thread that writes wakes a serving thread once a group is on
+/// disk: only if the serving thread has `SET`s out. Woken with none, it
+/// found nothing to send and stayed awake looking for work, on
+/// processors the others needed.
+pub(super) struct ToWake {
+    waker: Arc<Waker>,
+    has_out: Arc<AtomicBool>,
+}
+
+impl ToWake {
+    fn wake_if_out(&self) {
+        // The serving thread raises it before it queues anything, and
+        // lowers it only once nothing it queued is unanswered.
+        if self.has_out.load(Ordering::SeqCst) {
+            // A failed wake leaves the replies for the next one.
+            let _ = self.waker.wake();
+        }
+    }
 }
 
 impl Handle {
-    pub(super) fn waker(&self) -> Arc<Waker> {
-        Arc::clone(&self.waker)
+    pub(super) fn waker(&self) -> ToWake {
+        ToWake {
+            waker: Arc::clone(&self.waker),
+            has_out: Arc::clone(&self.has_out),
+        }
     }
 
     /// Hands a connection to the thread. If the thread is gone, the
@@ -246,7 +283,9 @@ pub(super) fn spawn(server: Server, number: usize) -> io::Result<Handle> {
     let poll = Poll::new()?;
     let waker = Arc::new(Waker::new(poll.registry(), WAKE)?);
     let (incoming, received) = mpsc::channel();
+    let has_out = Arc::new(AtomicBool::new(false));
     let mut serving = Loop {
+        has_out: Arc::clone(&has_out),
         server,
         poll,
         incoming: received,
@@ -259,7 +298,11 @@ pub(super) fn spawn(server: Server, number: usize) -> io::Result<Handle> {
     thread::Builder::new()
         .name(format!("resp loop {number}"))
         .spawn(move || serving.run())?;
-    Ok(Handle { incoming, waker })
+    Ok(Handle {
+        incoming,
+        waker,
+        has_out,
+    })
 }
 
 struct Connection {
@@ -325,6 +368,9 @@ struct Loop {
     connections: HashMap<usize, Connection>,
     /// The connections with `SET`s being written.
     awaiting: HashSet<usize>,
+    /// Whether this thread may have `SET`s being written: raised while it
+    /// takes its turns, and left raised while any connection awaits one.
+    has_out: Arc<AtomicBool>,
     next_token: usize,
     /// What a read fills, shared by every connection.
     chunk: Vec<u8>,
@@ -389,6 +435,16 @@ impl Loop {
     /// Delivers what was written, reads, and replies, for each ready
     /// connection.
     fn take_turns(&mut self, ready: &[usize], again: &mut Vec<usize>) {
+        // Raised before anything is queued: a group written meanwhile,
+        // by a sync another thread asked for, wakes this one too.
+        self.has_out.store(true, Ordering::SeqCst);
+        self.send_and_read(ready, again);
+        self.has_out
+            .store(!self.awaiting.is_empty(), Ordering::SeqCst);
+    }
+
+    /// What [`Loop::take_turns`] does for each ready connection.
+    fn send_and_read(&mut self, ready: &[usize], again: &mut Vec<usize>) {
         let mut has_queued = false;
         for token in ready {
             if let Some(connection) = self.connections.get_mut(token) {
@@ -698,6 +754,30 @@ impl Connection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A serving thread with no `SET` being written is left asleep when
+    /// a group is written; one with some is woken.
+    #[test]
+    fn only_a_thread_with_sets_out_is_woken_by_a_written_group() {
+        let mut poll = Poll::new().expect("a poll");
+        let waker = Arc::new(Waker::new(poll.registry(), WAKE).expect("a waker"));
+        let has_out = Arc::new(AtomicBool::new(false));
+        let to_wake = ToWake {
+            waker,
+            has_out: Arc::clone(&has_out),
+        };
+        let mut events = Events::with_capacity(4);
+
+        to_wake.wake_if_out();
+        poll.poll(&mut events, Some(Duration::ZERO)).expect("poll");
+        assert!(events.is_empty(), "nothing out, nothing to wake for");
+
+        has_out.store(true, Ordering::SeqCst);
+        to_wake.wake_if_out();
+        poll.poll(&mut events, Some(Duration::from_secs(1)))
+            .expect("poll");
+        assert!(events.iter().any(|event| event.token() == WAKE));
+    }
 
     #[test]
     fn a_thread_stays_awake_only_where_another_processor_can_run_the_client() {

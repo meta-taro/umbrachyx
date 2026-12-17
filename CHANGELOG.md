@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Replies to durable `SET`s go out after each sync, not after the
+  last one queued.** The thread that writes woke the serving threads
+  only once it had written every group queued, so a group already on
+  disk waited for the syncs behind it; now it wakes them after each
+  group, and only those with `SET`s out. On a 4-processor x86 CI runner,
+  with the log on disk and clients that wait for each reply, 16 to 256
+  clients were served 24 to 38% faster. `docs/decisions.md`, under the
+  serving threads (#68).
 - **A write copies less of the tree.** A child of an internal node held
   its node and that node's last key, each counted; it now holds only the
   node, and the parent's key index, which lookups already route by,

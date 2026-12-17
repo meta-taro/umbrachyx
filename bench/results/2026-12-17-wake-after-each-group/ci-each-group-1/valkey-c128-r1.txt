@@ -1,0 +1,4 @@
+# started on Thu Dec 17 04:05:27 2026
+
+7601,,context-switches,1936007423,100.00,,
+1936.01,msec,task-clock,1936007423,100.00,,
