@@ -1474,6 +1474,23 @@ checker to hold the shared secret that mints tokens.
     per thread and was measured with two; **look again** on the release
     machine and where a thread serves many fewer or many more
     connections.
+  - **The thread that writes wakes the serving threads after each group
+    it writes, and only those with `SET`s out.** It wrote every group
+    queued before it woke them, so a group already on disk had its
+    replies held until the groups queued behind it were synced too, and
+    the serving threads, asleep with those replies, sent nothing while
+    the disk worked. Now one group's replies go out while the next is
+    written. If another thread wrote the queue first, for a question it
+    asked, the writing thread still wakes them once. Measured on
+    4-processor x86 runners of the public CI as above, the commit before
+    against this one
+    ([`bench/results/2026-12-17-wake-after-each-group/`](../bench/results/2026-12-17-wake-after-each-group/)):
+    16 to 256 clients were served 24 to 38% faster on the runner whose
+    rounds agreed, 64 clients faster than Valkey and 128 and 256 at 97%
+    and 91% of it, and the server switched contexts about a third as
+    often from 128 clients. Waking only the threads with `SET`s out
+    changed nothing measurable on its own; it is kept so that waking
+    after every group does not wake a thread with nothing to send.
   - **It replaced a thread per connection**, which was the simplest
     design and added no dependency, and which was woken for every request
     and put back to sleep after it. In a two-processor Linux virtual
