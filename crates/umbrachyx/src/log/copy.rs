@@ -16,6 +16,12 @@ pub(crate) struct Copied {
     pub(crate) records: u64,
     /// The chain over all of them.
     pub(crate) chain: Chain,
+    /// The number of the copy's first record: 0, or for a log that was
+    /// compacted, how many records the base it begins after stands for.
+    pub(crate) first: u64,
+    /// The chain over the records before the first, which that base
+    /// must carry.
+    pub(crate) chain_before: Chain,
     /// A hash of every byte, in order: what reading the copy again must
     /// give for it to be the copy that was checked.
     pub(crate) digest: [u8; 32],
@@ -26,6 +32,8 @@ struct Started {
     id: LogId,
     chain: Chain,
     records: u64,
+    first: u64,
+    chain_before: Chain,
 }
 
 /// A copy of a log's file from its start, checked as its bytes are fed
@@ -102,12 +110,16 @@ impl CopyCheck {
             id: started.id,
             records: started.records,
             chain: started.chain,
+            first: started.first,
+            chain_before: started.chain_before,
             digest: *self.digest.finalize().as_bytes(),
         })
     }
 }
 
-/// The header `bytes` start with: that of the first file of a log.
+/// The header `bytes` start with. A file that begins after a base is
+/// counted from where it begins; whoever checks the copy asks for the
+/// base it names.
 fn start(bytes: &[u8]) -> Result<Started, LogError> {
     let header = match header::read(bytes) {
         Start::Header(header) => header,
@@ -119,16 +131,12 @@ fn start(bytes: &[u8]) -> Result<Started, LogError> {
             });
         }
     };
-    if header.first_record != 0 {
-        return Err(LogError::Corrupt {
-            offset: 0,
-            reason: "the file is not the first of its log",
-        });
-    }
     Ok(Started {
         id: header.id,
         chain: header.chain_before,
-        records: 0,
+        records: header.first_record,
+        first: header.first_record,
+        chain_before: header.chain_before,
     })
 }
 

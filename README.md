@@ -393,7 +393,9 @@ key's last: on a laptop the same 455 MB came to 90 MB and opened in 0.6
 to 0.7 s instead of 2.6 to 2.8 s
 ([`bench/results/2026-12-18-laptop-compact/`](bench/results/2026-12-18-laptop-compact/));
 the release machines have not measured it yet. A table that keeps its
-history is not shortened, and a compacted store is not backed up yet.
+history is not shortened. A backup of a compacted store holds the base
+too; a backup taken before compacting is kept as it was, and the next
+goes to a new place.
 
 The second machine a release is measured on, a Google Cloud
 `n2-standard-4` with a slower disk, gives lower numbers and mostly the

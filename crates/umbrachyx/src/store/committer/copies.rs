@@ -44,6 +44,10 @@ impl Origin for Writer {
     fn log_bytes(&mut self, offset: u64, len: usize) -> Result<Vec<u8>, BackupError> {
         self.back_up(|store| store.log_bytes(offset, len))
     }
+
+    fn base(&mut self) -> Result<Option<Vec<u8>>, BackupError> {
+        self.back_up(|store| store.base())
+    }
 }
 
 impl Writer {

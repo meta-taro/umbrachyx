@@ -149,23 +149,82 @@ fn a_log_whose_base_is_gone_is_refused_not_opened_empty() {
     assert!(said.contains("base that is not there"), "{said}");
 }
 
+/// Runs `args` against the store at `log` instead of the test's own.
+fn at(log: &std::path::Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_umbrachyx"))
+        .args(args)
+        .env("UMBRACHYX_DB", log)
+        .output()
+        .expect("runs")
+}
+
 #[test]
-fn a_compacted_store_is_not_backed_up_into_a_copy_that_would_not_restore() {
+fn a_compacted_store_backs_up_with_its_base_and_restores() {
     let dir = TempDir::new("backup");
     dir.ok(&with_who(&["table", "sessions", "plain"]));
-    overwrite(&dir, 3, 2);
+    dir.ok(&with_who(&["commit", "main", "player/1/gems=100"]));
+    overwrite(&dir, 5, 4);
     dir.ok(&["compact"]);
+    overwrite(&dir, 2, 1);
     let place = dir.0.join("backup");
-    std::fs::create_dir_all(&place).expect("makes the place");
+    let place = place.to_str().expect("a path in text");
 
-    let output = dir.run(&["backup", place.to_str().expect("a path in text")]);
+    dir.ok(&["backup", place]);
+    dir.ok(&["backup", place, "--check"]);
+    let restored = dir.0.join("restored").join("log");
+    std::fs::create_dir_all(restored.parent().expect("a parent")).expect("makes the dir");
+    let output = at(&restored, &["restore", place]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let get = |key: &str| {
+        let output = at(&restored, &["get", "main", key]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout)
+            .expect("text")
+            .trim()
+            .to_owned()
+    };
+    assert_eq!(get("sessions/1"), "0");
+    assert_eq!(get("sessions/4"), "3");
+    assert_eq!(get("player/1/gems"), "100");
+    let bases: Vec<_> = std::fs::read_dir(restored.parent().expect("a parent"))
+        .expect("reads")
+        .map(|entry| {
+            entry
+                .expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .filter(|name| name.starts_with("log.base-"))
+        .collect();
+    assert_eq!(bases, dir.bases());
+}
+
+#[test]
+fn a_backup_from_before_a_compaction_is_left_as_it_was_and_still_restores() {
+    let dir = TempDir::new("backup-before");
+    dir.ok(&with_who(&["table", "sessions", "plain"]));
+    overwrite(&dir, 3, 2);
+    let place = dir.0.join("backup");
+    let place = place.to_str().expect("a path in text");
+    dir.ok(&["backup", place]);
+    let checked = dir.ok(&["backup", place, "--check"]);
+    dir.ok(&["compact"]);
+    overwrite(&dir, 3, 1);
+
+    let output = dir.run(&["backup", place]);
 
     assert!(!output.status.success());
     let said = String::from_utf8_lossy(&output.stderr);
-    assert!(said.contains("compacted"), "{said}");
-    // Opening the place makes its empty log; nothing is written in it,
-    // and there is no manifest to say a backup is there.
-    assert!(!place.join("manifest").exists());
-    let log_len = std::fs::metadata(place.join("log")).map_or(0, |log| log.len());
-    assert_eq!(log_len, 0);
+    assert!(said.contains("compacted since"), "{said}");
+    assert_eq!(dir.ok(&["backup", place, "--check"]), checked);
 }

@@ -2015,7 +2015,10 @@ from the copy.
   log.** A backup is a copy of the log's bytes (`log`), the keys the
   store held when its log had `N` records (`keys-N`), and a manifest
   that names `N`, the bytes of `log` those records take, the chain over
-  them, the log's name and a hash of the key file. The log is copied and synced, the keys are
+  them, the log's name and a hash of the key file; for a compacted
+  store also the base its log begins after (`base-N`, see
+  [Compaction](#compaction-being-built)), written before the keys. The
+  log is copied and synced, the keys are
   written beside the older ones, the manifest is replaced in one rename,
   and only then is the older key file removed. Stopped at any of these
   steps, the manifest names a log and a key file that are both there:
@@ -2924,11 +2927,16 @@ disk holds, follow the keys there are rather than the writes there were.
 - **Replicas after it**: one that holds fewer than N records is refused
   with `COMPACTED N`, which says so, rather than being told the two logs
   diverged; it has to be made again. One that holds N or more goes on.
-- **Backups, until they copy the base**: a backup of a compacted store
-  is refused before anything is written, because a copy of the log
-  file alone begins at record N and would not restore. Copying the
-  base with the log is the next step; until then, back up before
-  compacting.
+- **Backups copy the base** as `base-N` beside the copy of the log,
+  before the manifest, so a finished backup always has the base its
+  log begins after; checking and restoring check it against the copy's
+  header (which log, how many records, the chain), and a restore moves
+  the base into place before the log. The manifest's layout does not
+  change: the copy of the log says in its header which base it needs.
+  A place whose backup is from before a compaction is refused (`the
+  store's log was compacted since`) and left as it was, still
+  restorable: the store's log is no longer read record by record from
+  where that backup ends. Back up to a new place after compacting.
 - **Not in this step**: tables that keep their history, latest-value
   tables (written as commits), and retention per column
   ([below](#retention-per-column-not-built-yet)); compacting a server
