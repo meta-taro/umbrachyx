@@ -704,10 +704,10 @@ impl<S: Storage, C: Clock> Store<S, C> {
             cells_wait: CELLS_WAIT_TO_OPEN,
         };
         let mut replayed = Vec::new();
-        for (before, record) in records.enumerate() {
-            let record = record?;
+        for record in records {
+            let (number, record) = record?;
             if let Record::Erase(erase) = &record {
-                store.note_erased(erase.key_fingerprint, before as u64 + 1);
+                store.note_erased(erase.key_fingerprint, number + 1);
                 erased.push(erase.key_fingerprint);
             }
             if let Some(ring) = &ring {

@@ -183,6 +183,7 @@ pub(super) fn answer_reply(answer: Result<Sent, Refusal>) -> Reply {
                 Refusal::Fewer { records } => format!("FEWER {records}"),
                 Refusal::Diverged => "DIVERGED".to_owned(),
                 Refusal::TooFar => "TOOFAR".to_owned(),
+                Refusal::Compacted { first } => format!("COMPACTED {first}"),
             };
             Reply::Error(format!("{word} {refusal}"))
         }
@@ -225,6 +226,10 @@ pub(super) fn read_answer(input: &[u8]) -> Result<Arrived<Result<Sent, Refusal>>
                 (Some("ANOTHERLOG"), _) => Ok(Arrived::Whole(Err(Refusal::AnotherLog))),
                 (Some("DIVERGED"), _) => Ok(Arrived::Whole(Err(Refusal::Diverged))),
                 (Some("TOOFAR"), _) => Ok(Arrived::Whole(Err(Refusal::TooFar))),
+                (Some("COMPACTED"), Some(first)) => match first.parse() {
+                    Ok(first) => Ok(Arrived::Whole(Err(Refusal::Compacted { first }))),
+                    Err(_) => Err(text),
+                },
                 (Some("FEWER"), Some(records)) => match records.parse() {
                     Ok(records) => Ok(Arrived::Whole(Err(Refusal::Fewer { records }))),
                     Err(_) => Err(text),
@@ -338,6 +343,7 @@ mod tests {
             Err(Refusal::Fewer { records: 7 }),
             Err(Refusal::Diverged),
             Err(Refusal::TooFar),
+            Err(Refusal::Compacted { first: 12 }),
         ] {
             assert_eq!(arrived(&wire(answer.clone())), Some(answer));
         }

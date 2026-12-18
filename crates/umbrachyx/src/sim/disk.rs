@@ -4,6 +4,7 @@
 //! power cut would lose, tear what was in flight, fail a sync, or flip a bit
 //! in data that was already durable.
 
+use std::collections::BTreeMap;
 use std::io;
 
 use super::rng::Rng;
@@ -45,6 +46,13 @@ pub struct SimStorage {
     next_sync_fault: Option<SyncFault>,
     /// Zero when nothing is reserved.
     reserve: usize,
+    /// The bases of a compacted log, by the records each stands for. Each
+    /// is put in place whole by a rename, so a crash leaves it or not.
+    bases: BTreeMap<u64, Vec<u8>>,
+    /// How many more renames go through before the process dies in the
+    /// next, if it is to: what a crash between the steps of a compaction
+    /// leaves.
+    renames_left: Option<usize>,
 }
 
 impl SimStorage {
@@ -69,8 +77,41 @@ impl SimStorage {
     fn holding(&self, bytes: Vec<u8>) -> Self {
         Self {
             reserve: self.reserve,
+            bases: self.bases.clone(),
             ..Self::with_bytes(bytes)
         }
+    }
+
+    /// Lets `renames` more renames through, and has the process die
+    /// instead of making the one after.
+    pub fn die_after_renames(&mut self, renames: usize) {
+        self.renames_left = Some(renames);
+    }
+
+    /// What the disk holds once the process died: everything a rename put
+    /// in place, and only what was synced of the rest.
+    pub fn after_dying(&self) -> Self {
+        Self {
+            renames_left: None,
+            ..self.crash(0)
+        }
+    }
+
+    /// Whether the rename about to be made goes through.
+    fn rename(&mut self) -> io::Result<()> {
+        match &mut self.renames_left {
+            Some(0) => Err(io::Error::other("the process died before the rename")),
+            Some(left) => {
+                *left -= 1;
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// The bases on the disk, by the records each stands for.
+    pub fn base_records(&self) -> Vec<u64> {
+        self.bases.keys().copied().collect()
     }
 
     /// A power cut. Bytes appended since the last sync are cut at a random
@@ -111,6 +152,8 @@ impl SimStorage {
             current: self.current.clone(),
             next_sync_fault: None,
             reserve: self.reserve,
+            bases: self.bases.clone(),
+            renames_left: None,
         }
     }
 
@@ -161,6 +204,8 @@ impl SimStorage {
             current: bytes,
             next_sync_fault: None,
             reserve: 0,
+            bases: BTreeMap::new(),
+            renames_left: None,
         }
     }
 }
@@ -201,6 +246,29 @@ impl Storage for SimStorage {
     fn truncate(&mut self, len: u64) -> io::Result<()> {
         let len = usize::try_from(len).unwrap_or(usize::MAX);
         self.current.truncate(len);
+        Ok(())
+    }
+
+    fn read_base(&mut self, records: u64) -> io::Result<Option<Vec<u8>>> {
+        Ok(self.bases.get(&records).cloned())
+    }
+
+    fn write_base(&mut self, records: u64, bytes: &[u8]) -> io::Result<()> {
+        self.rename()?;
+        self.bases.insert(records, bytes.to_vec());
+        Ok(())
+    }
+
+    fn remove_bases_except(&mut self, keep: u64) -> io::Result<()> {
+        self.bases.retain(|&records, _| records == keep);
+        Ok(())
+    }
+
+    /// Written beside, synced and renamed over: durable as a whole.
+    fn replace(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.rename()?;
+        self.durable = bytes.to_vec();
+        self.current = bytes.to_vec();
         Ok(())
     }
 

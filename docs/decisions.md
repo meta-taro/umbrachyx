@@ -2658,10 +2658,12 @@ So a table can be declared to keep no history at all.
   each key once. A key added or removed during the walk can reorder the
   others, so a key that never changed may be returned twice or missed,
   which is less than Redis promises.
-- **The log still holds every put**, also the values since overwritten:
-  there is no compaction yet (below). A plain table saves memory and
-  time per write, not disk, and a restart reads every put ever made.
-  `bench/restart.sh` measures that.
+- **The log holds every put**, also the values since overwritten, until
+  it is compacted ([Compaction](#compaction-being-built), below, with
+  the store closed): then each key's last put is what is left of them.
+  Between compactions a plain table saves memory and time per write,
+  not disk, and a restart reads every put made since the last one.
+  `bench/restart.sh` measures a log never compacted.
 - **Nothing expires.** There is no `EXPIRE` and `TTL` always answers -1,
   so a plain table is not yet a cache that empties itself.
 - **`plain-async` is a plain table whose `SET` is answered before it is
@@ -2862,9 +2864,10 @@ So a table can be declared to keep no history at all.
   every key the log uses, and no put answered early wrote the key
   file.
 - **Not built**: declaring a table from a token-bound session, expiry,
-  compaction, and a way to move the server between in-place and
-  copying maps as the load changes (a batch at night, a burst of
-  writes), which is the direction this is meant to go.
+  compaction while the server runs, and a way to move the server
+  between in-place and copying maps as the load changes (a batch at
+  night, a burst of writes), which is the direction this is meant to
+  go.
 - **Stop if** the release measurement shows a plain table's writes at
   less than one and a half times the history's from 64 clients, or less
   than three times when sent 64 at a time (the prototype gave 1.8 and
@@ -2877,6 +2880,69 @@ So a table can be declared to keep no history at all.
   one and eight clients and 5 to 27% behind from more; a plain-async
   table is behind Valkey's `everysec` on every row of writes alone, by
   10 to 46%, and both are ahead of it once reads are mixed in.
+
+## Compaction (being built)
+
+A table that keeps no history is the kind most overwritten, and its log
+holds every value it ever had: five million writes over a million keys
+of a plain table were a 455 MB log that took 2.8 s to open again on the
+release machine. Compaction makes what a restart reads, and what the
+disk holds, follow the keys there are rather than the writes there were.
+
+- **The log is cut, not rewritten.** Everything up to record N becomes
+  one file, the base (`<log>.base-N`), and the log goes on in a new file
+  whose header says it begins at record N with the chain over the
+  records before it, the fields the header has held since 0.2 for this.
+  Rewriting the log shorter was not taken: replicas and backups name
+  places in it by record number and check them against the chain
+  ([Replication](#replication-being-built), [Backup and
+  restore](#backup-and-restore)), and a log that had lost records
+  would be another log to all of them, for good. Cut instead, record N
+  is record N before and after, and the chain over the first N is the
+  one the new file's header carries.
+- **The base keeps every record but the puts, and each key's last put.**
+  Commits, branches, merges, rejections, tables and erasures stay as
+  they were, each with the number it had in the log: a commit's id is
+  worked out from its parent's, so a history cannot drop one without
+  every later id changing, and an erasure is placed by its number.
+  The puts to tables that keep no history, which are what grows, are
+  replaced by the last put of each key, a removal included, so that
+  which tables were ever written to is still known.
+- **First, a store that is not open: `umbrachyx compact`.** Nothing
+  writes while it runs, and nothing reads the log's bytes, as a backup
+  does between writes.
+- **The switch is safe at every step.** The base is written as
+  `<log>.base-N.new`, synced and renamed into place; then the new log
+  file, header only, is written beside the old one, synced and renamed
+  over it, and the directory synced: that rename is the moment the
+  store is compacted. A crash before it leaves the old log, which needs
+  no base and opens as before; one after it, the new log and the base it
+  names. A base no log names is removed on the next compaction.
+- **What it does not change**: the frames of every record, the key
+  file, and a log that has never been compacted, which opens as before.
+  A log compacted can be opened only by a version that knows bases.
+- **Replicas after it**: one that holds fewer than N records is refused
+  with `COMPACTED N`, which says so, rather than being told the two logs
+  diverged; it has to be made again. One that holds N or more goes on.
+- **Backups, until they copy the base**: a backup of a compacted store
+  is refused before anything is written, because a copy of the log
+  file alone begins at record N and would not restore. Copying the
+  base with the log is the next step; until then, back up before
+  compacting.
+- **Not in this step**: tables that keep their history, latest-value
+  tables (written as commits), and retention per column
+  ([below](#retention-per-column-not-built-yet)); compacting a server
+  while it runs.
+- **Stop if** a log of puts does not come out at least three times
+  smaller after five overwrites of each key, or a crash test finds a
+  step that leaves neither the old log nor the new one.
+- **Measured on a laptop** (2026-12-18,
+  [`bench/results/2026-12-18-laptop-compact/`](../bench/results/2026-12-18-laptop-compact/)):
+  after five million puts over a million keys, the 455 MB log came to a
+  base of 90 MB, five times smaller, and opening went from 2.6 to 2.8 s
+  to 0.6 to 0.7 s. The compaction took 7 s. The crash tests stop the
+  process before each rename and open what it left: the log as it was
+  each time, and the same again once compaction runs to the end.
 
 ## Retention per column (not built yet)
 

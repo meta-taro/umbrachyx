@@ -387,7 +387,13 @@ machine, from both servers: the round trip is most of each write.
 Starting again after five million writes takes 31.3 s when the keys
 keep their history (57.5 s in 0.2.0) and 2.8 s when they are in a plain
 table: the log keeps every write of both (655 MB and 455 MB), and the
-history is what takes the time to rebuild. Nothing shortens a log yet.
+history is what takes the time to rebuild. `umbrachyx compact`, run
+with the store closed, brings the puts to a plain table down to each
+key's last: on a laptop the same 455 MB came to 90 MB and opened in 0.6
+to 0.7 s instead of 2.6 to 2.8 s
+([`bench/results/2026-12-18-laptop-compact/`](bench/results/2026-12-18-laptop-compact/));
+the release machines have not measured it yet. A table that keeps its
+history is not shortened, and a compacted store is not backed up yet.
 
 The second machine a release is measured on, a Google Cloud
 `n2-standard-4` with a slower disk, gives lower numbers and mostly the
