@@ -660,6 +660,10 @@ impl<F: FnMut(&mut FileStore)> Origin for Busy<'_, F> {
         (self.meanwhile)(self.store);
         bytes
     }
+
+    fn base(&mut self) -> Result<Option<Vec<u8>>, BackupError> {
+        self.store.base()
+    }
 }
 
 #[test]

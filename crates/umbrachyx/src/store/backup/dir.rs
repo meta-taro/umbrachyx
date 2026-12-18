@@ -268,12 +268,23 @@ pub fn restore_to(
     // empties the file while it is being given its name.
     let mut held = FileStorage::open(&log_beside)?;
     let restored = write_beside(source, &mut held, &keys_beside).and_then(|restored| {
-        move_both_into_place(&log_beside, &keys_beside, log, keys)?;
+        if let Some(first) = restored.base {
+            // The base before the log that begins after it.
+            let suffix = format!(".base-{first}");
+            move_into_place(&beside(&log_beside, &suffix), &beside(log, &suffix))?;
+            if let Err(refused) = move_both_into_place(&log_beside, &keys_beside, log, keys) {
+                let _ = std::fs::remove_file(beside(log, &suffix));
+                return Err(refused);
+            }
+        } else {
+            move_both_into_place(&log_beside, &keys_beside, log, keys)?;
+        }
         Ok(restored)
     });
     if restored.is_err() {
         let _ = std::fs::remove_file(&log_beside);
         let _ = std::fs::remove_file(&keys_beside);
+        let _ = held.remove_bases_except(0);
     }
     drop(held);
     restored

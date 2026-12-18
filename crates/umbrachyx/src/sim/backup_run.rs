@@ -485,6 +485,10 @@ impl Origin for Busy<'_> {
         self.write();
         Ok(bytes)
     }
+
+    fn base(&mut self) -> Result<Option<Vec<u8>>, BackupError> {
+        self.run.store.base()
+    }
 }
 
 fn read_model(store: &SealedStore) -> Model {

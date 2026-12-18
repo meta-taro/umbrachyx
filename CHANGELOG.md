@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **A compacted store is backed up and restored with its base.** The
+  base is copied beside the backup's copy of the log as `base-N`,
+  checked against the copy's header when the backup is checked or
+  restored, and moved into place before the log on restore. A backup
+  taken before a compaction is refused further additions, left as it
+  was and still restorable. `docs/decisions.md`, "Compaction" (#4).
 - **`umbrachyx compact` shortens the log of tables that keep no
   history.** With the store closed, every record so far becomes a base
   beside the log, which keeps each key's last put and every other
@@ -9,8 +15,7 @@
   the chain are unchanged. On a laptop, five million puts over a
   million keys went from a 455 MB log to a 90 MB base, and opening from
   2.6 to 2.8 s to 0.6 to 0.7 s. A replica that holds fewer records than
-  the cut is refused with `COMPACTED`, and a compacted store is not
-  backed up yet. `docs/decisions.md`, "Compaction" (#4).
+  the cut is refused with `COMPACTED`. `docs/decisions.md`, "Compaction" (#4).
 - **Replies to durable `SET`s go out after each sync, not after the
   last one queued.** The thread that writes woke the serving threads
   only once it had written every group queued, so a group already on

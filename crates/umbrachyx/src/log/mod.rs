@@ -91,8 +91,10 @@ pub type Chain = [u8; 32];
 /// record is worked out from the one kept before it.
 const CHAIN_EVERY: u64 = 1024;
 
-/// The chain of a log with no records.
-fn chain_start() -> Chain {
+/// The chain of a log with no records: the same for every log, also
+/// one compacted since, which can no longer work out the chain at other
+/// records before its cut.
+pub(crate) fn chain_start() -> Chain {
     *blake3::hash(b"umbrachyx log").as_bytes()
 }
 
@@ -162,6 +164,25 @@ impl Iterator for Recorded {
     }
 }
 
+/// Checks that `bytes` are a whole base of the log `id`, standing for its
+/// first `records` records with `chain` over them: the base a copy of a
+/// file that begins at that record needs.
+pub(crate) fn check_base(
+    bytes: &[u8],
+    id: LogId,
+    records: u64,
+    chain: Chain,
+) -> Result<(), LogError> {
+    let base = base::decode(bytes)?;
+    if base.header != (BaseHeader { id, records, chain }) {
+        return Err(LogError::Corrupt {
+            offset: 0,
+            reason: "the base is not the one the log begins after",
+        });
+    }
+    Ok(())
+}
+
 /// A copy of a log's file from its start, checked all at once: what it
 /// is, how many records it holds and the chain over them. Kept for the
 /// tests of [`CopyCheck`], which reads the copy in parts and must agree.
@@ -177,12 +198,6 @@ pub(crate) fn check_copy_at_once(bytes: &[u8]) -> Result<(LogId, u64, Chain), Lo
             });
         }
     };
-    if header.first_record != 0 {
-        return Err(LogError::Corrupt {
-            offset: 0,
-            reason: "the file is not the first of its log",
-        });
-    }
     let scan = scan_after_header(bytes, true)?;
     let frames = &bytes[HEADER_LEN..];
     if scan.valid_len != frames.len() as u64 {
@@ -197,7 +212,11 @@ pub(crate) fn check_copy_at_once(bytes: &[u8]) -> Result<(LogId, u64, Chain), Lo
         chain = chained(&chain, &frames[start..end as usize]);
         start = end as usize;
     }
-    Ok((header.id, scan.ends.len() as u64, chain))
+    Ok((
+        header.id,
+        header.first_record + scan.ends.len() as u64,
+        chain,
+    ))
 }
 
 #[derive(Debug)]
@@ -332,6 +351,16 @@ impl<S: Storage> Log<S> {
     /// Records before it can no longer be read or chained one by one.
     pub fn first_record(&self) -> u64 {
         self.header.first_record
+    }
+
+    /// The bytes of the base the file begins after, as they are kept, or
+    /// `None` for a log never compacted. For a backup, which copies them.
+    pub(crate) fn base_bytes(&mut self) -> io::Result<Option<Vec<u8>>> {
+        let first = self.header.first_record;
+        if first == 0 {
+            return Ok(None);
+        }
+        self.storage.read_base(first)
     }
 
     /// Cuts a torn tail off the file, if opening found one, and syncs.

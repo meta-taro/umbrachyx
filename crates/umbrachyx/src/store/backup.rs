@@ -21,6 +21,10 @@
 //!   that were synced are copied.
 //! - `keys-N`, every key the store held when its log had `N` records.
 //!   Absent when the store has no keys.
+//! - `base-N`, for a store whose log was compacted: the base its log
+//!   begins after, which stands for the first `N` records. The copy of
+//!   the log says which, in its header. Written before the manifest, so
+//!   a finished backup always has it.
 //! - `manifest`, written last: how many records the backup holds, how
 //!   many bytes of `log` they are, the chain over them, the log's name
 //!   and a hash of the key file.
@@ -62,6 +66,7 @@ pub use dir::{DirSource, DirTarget, restore_to};
 
 const MANIFEST: &str = "manifest";
 const KEYS_PREFIX: &str = "keys-";
+const BASE_PREFIX: &str = "base-";
 const LOG: &str = "log";
 
 /// The log is copied this many bytes at a time, and its chain worked
@@ -124,9 +129,9 @@ pub enum BackupError {
     NeedsKeys,
     /// The store was stopped while it was being backed up.
     Stopped,
-    /// The store's log was compacted: its records before the cut are in
-    /// a base, which a backup does not copy yet, and a copy without it
-    /// would not restore.
+    /// The store's log was compacted since the backup here was taken:
+    /// what the backup holds is no longer the start of what the store's
+    /// log holds record by record. It is left as it was.
     Compacted,
 }
 
@@ -155,8 +160,8 @@ impl fmt::Display for BackupError {
             Self::Stopped => write!(f, "the store was stopped during the backup"),
             Self::Compacted => write!(
                 f,
-                "the store's log was compacted, and a backup does not copy what compacting \
-                 kept yet: it would not restore. Nothing was written"
+                "the store's log was compacted since the backup here was taken: back up to a \
+                 new place. The backup here is left as it was and still restores"
             ),
         }
     }
@@ -205,6 +210,10 @@ pub struct Backup {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Restored {
     pub records: u64,
+    /// How many records the base the restored log begins after stands
+    /// for, if the store had been compacted: the base was written
+    /// beside the log under that number.
+    pub base: Option<u64>,
 }
 
 /// What a finished backup holds: `magic: 8 | version: u32 LE |
@@ -321,6 +330,10 @@ pub trait Origin {
     /// `len` bytes of the log's file from `offset` on, all within a
     /// moment given before.
     fn log_bytes(&mut self, offset: u64, len: usize) -> Result<Vec<u8>, BackupError>;
+    /// The bytes of the base the log's file begins after, or `None` for a
+    /// log never compacted. A base is not written to while the log is
+    /// open, so it is the same whenever it is asked.
+    fn base(&mut self) -> Result<Option<Vec<u8>>, BackupError>;
 }
 
 /// A store at one moment, as far as a backup needs it: how much of the
@@ -334,6 +347,9 @@ pub struct Moment {
     /// the log holds fewer than that.
     held_chain: Option<Chain>,
     header: [u8; HEADER_LEN],
+    /// The number of the first record the log's file holds: past 0, the
+    /// log was compacted and a backup holds the base too.
+    first: u64,
 }
 
 impl fmt::Debug for Moment {
@@ -356,9 +372,6 @@ impl<S: Storage, C: Clock> Origin for Store<S, C> {
     }
 
     fn moment(&mut self, held_records: u64) -> Result<Moment, BackupError> {
-        if self.log.first_record() > 0 {
-            return Err(BackupError::Compacted);
-        }
         let key_file = match &self.sealer {
             Some(sealer) => Some(sealer.key_file()?),
             None => None,
@@ -366,7 +379,10 @@ impl<S: Storage, C: Clock> Origin for Store<S, C> {
         let records = self.log.records();
         // Asked in this order, each is a little past what the log was
         // last asked: where the backup before ended, then now.
-        let held_chain = self.log.chain_at(held_records)?;
+        let held_chain = match held_records {
+            0 => Some(log::chain_start()),
+            held => self.log.chain_at(held)?,
+        };
         let chain = self
             .log
             .chain_at(records)?
@@ -384,11 +400,16 @@ impl<S: Storage, C: Clock> Origin for Store<S, C> {
             key_file,
             held_chain,
             header: self.log.header_bytes(),
+            first: self.log.first_record(),
         })
     }
 
     fn log_bytes(&mut self, offset: u64, len: usize) -> Result<Vec<u8>, BackupError> {
         Ok(self.log.read_file(offset, len)?)
+    }
+
+    fn base(&mut self) -> Result<Option<Vec<u8>>, BackupError> {
+        Ok(self.log.base_bytes()?)
     }
 }
 
@@ -438,6 +459,7 @@ pub fn back_up(
         copied += bytes.len() as u64;
     }
     target.log_sync()?;
+    copy_base(origin, target, moment.first)?;
     if let Some(bytes) = &moment.key_file {
         target.replace(&manifest.keys_name(), bytes)?;
     }
@@ -500,6 +522,17 @@ fn begin(
             nothing
         }
     };
+    // The same log, cut since: what the backup holds is no longer read
+    // record by record from the store, and a copy of the new file would
+    // not follow on from the old one.
+    // Its header is the only part of a log's file that changes, and only
+    // when the log is cut.
+    if held.is_started()
+        && held.id == moment.now.id
+        && target.log_read(0, HEADER_LEN)? != moment.header
+    {
+        return Err(BackupError::Compacted);
+    }
     if held.id != moment.now.id || moment.held_chain != Some(held.chain) {
         return Err(BackupError::AnotherLog);
     }
@@ -524,6 +557,39 @@ fn remove_other_keys(target: &mut impl Target, manifest: &Manifest) -> Result<()
     for name in target.names()? {
         if name.starts_with(KEYS_PREFIX) && Some(&name) != kept.as_ref() {
             target.remove(&name)?;
+        }
+    }
+    Ok(())
+}
+
+/// The name a backup keeps the base under that stands for the first
+/// `records` records.
+fn base_name(records: u64) -> String {
+    format!("{BASE_PREFIX}{records}")
+}
+
+/// Puts the base the log begins after beside the copy of the log, unless
+/// it is there: a base does not change, and a backup holds one. Any other
+/// is removed once this one is in place.
+fn copy_base(
+    origin: &mut (impl Origin + ?Sized),
+    target: &mut impl Target,
+    first: u64,
+) -> Result<(), BackupError> {
+    if first == 0 {
+        return Ok(());
+    }
+    let name = base_name(first);
+    let names = target.names()?;
+    if !names.contains(&name) {
+        let bytes = origin.base()?.ok_or(BackupError::Damaged(
+            "the base the log begins after is not there",
+        ))?;
+        target.replace(&name, &bytes)?;
+    }
+    for other in names {
+        if other.starts_with(BASE_PREFIX) && other != name {
+            target.remove(&other)?;
         }
     }
     Ok(())
@@ -554,6 +620,9 @@ struct Read {
     /// A hash of every byte of the copy of the log that was checked.
     digest: [u8; 32],
     keys: Option<Vec<u8>>,
+    /// The base the copy of the log begins after, by the records it
+    /// stands for, checked against the copy's header.
+    base: Option<(u64, Vec<u8>)>,
 }
 
 /// Reads the bytes of the copy of the log the manifest names, a part at
@@ -620,6 +689,16 @@ fn read_once(target: &mut impl Source) -> Result<Read, BackupError> {
             "the copy of the log is not what the manifest says",
         ));
     }
+    let base = match copied.first {
+        0 => None,
+        first => {
+            let bytes = target.read(&base_name(first))?.ok_or(BackupError::Damaged(
+                "the base the log begins after is missing",
+            ))?;
+            log::check_base(&bytes, copied.id, first, copied.chain_before)?;
+            Some((first, bytes))
+        }
+    };
     let keys = match manifest.keys {
         Some(hash) => {
             let bytes = target
@@ -638,6 +717,7 @@ fn read_once(target: &mut impl Source) -> Result<Read, BackupError> {
         manifest,
         digest: copied.digest,
         keys,
+        base,
     })
 }
 
@@ -675,6 +755,7 @@ pub fn restore(
         manifest,
         digest,
         keys: key_file,
+        base,
     } = read_whole(target)?;
     if key_file.is_some() && keys.is_none() {
         return Err(BackupError::NeedsKeys);
@@ -691,6 +772,11 @@ pub fn restore(
         }
         keys.replace(bytes)?;
         wrote_keys = true;
+    }
+    // The base before the log that begins after it: a base alone is
+    // nothing anything opens.
+    if let Some((first, bytes)) = &base {
+        log.write_base(*first, bytes)?;
     }
     log.truncate(0)?;
     let mut written = blake3::Hasher::new();
@@ -709,6 +795,8 @@ pub fn restore(
         // A part of a log opens as a shorter store: nothing is left of it.
         log.truncate(0)?;
         log.sync()?;
+        // No base stands for no records: every one is removed.
+        log.remove_bases_except(0)?;
         if let (Some(keys), true) = (keys, wrote_keys) {
             keys.replace(&[])?;
         }
@@ -717,5 +805,6 @@ pub fn restore(
     log.sync()?;
     Ok(Restored {
         records: manifest.records,
+        base: base.map(|(first, _)| first),
     })
 }
