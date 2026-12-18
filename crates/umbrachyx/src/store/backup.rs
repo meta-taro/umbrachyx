@@ -124,6 +124,10 @@ pub enum BackupError {
     NeedsKeys,
     /// The store was stopped while it was being backed up.
     Stopped,
+    /// The store's log was compacted: its records before the cut are in
+    /// a base, which a backup does not copy yet, and a copy without it
+    /// would not restore.
+    Compacted,
 }
 
 impl fmt::Display for BackupError {
@@ -149,6 +153,11 @@ impl fmt::Display for BackupError {
             Self::NotEmpty => write!(f, "there is a store here already; restore to a new place"),
             Self::NeedsKeys => write!(f, "the backup has keys and nowhere to put them was given"),
             Self::Stopped => write!(f, "the store was stopped during the backup"),
+            Self::Compacted => write!(
+                f,
+                "the store's log was compacted, and a backup does not copy what compacting \
+                 kept yet: it would not restore. Nothing was written"
+            ),
         }
     }
 }
@@ -347,6 +356,9 @@ impl<S: Storage, C: Clock> Origin for Store<S, C> {
     }
 
     fn moment(&mut self, held_records: u64) -> Result<Moment, BackupError> {
+        if self.log.first_record() > 0 {
+            return Err(BackupError::Compacted);
+        }
         let key_file = match &self.sealer {
             Some(sealer) => Some(sealer.key_file()?),
             None => None,

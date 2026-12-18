@@ -366,3 +366,51 @@ fn whoever_waits_for_more_records_is_told_when_one_is_written_and_not_before() {
     assert!(waiter.wait_for_more_records(held, Duration::ZERO));
     writing.join().expect("writer finishes");
 }
+
+/// Compacts the store `name`, which is closed for it, and opens it again.
+fn compacted(dir: &TempDir, store: FileStore, name: &str) -> FileStore {
+    drop(store);
+    umbrachyx::log::compact(FileStorage::open(&dir.log(name)).expect("opens file"))
+        .expect("compacts")
+        .expect("there was something to compact");
+    dir.open(name)
+}
+
+#[test]
+fn a_replica_behind_a_compaction_is_told_to_be_made_again() {
+    let dir = TempDir::new("behind-compaction");
+    let mut primary = primary(&dir);
+    let mut replica = dir.copy_of(&mut primary, "replica");
+    commit(&mut primary, "player/1/gems", "150");
+    let cut = primary.log_records();
+    let mut primary = compacted(&dir, primary, "primary");
+    commit(&mut primary, "player/1/gems", "175");
+    let held = replica.log_records();
+
+    let refused = follow_once(&mut primary, &mut replica, MAX_SENT);
+
+    assert!(
+        matches!(
+            refused,
+            Err(FollowError::Refused(Refusal::Compacted { first })) if first == cut
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(replica.log_records(), held);
+}
+
+#[test]
+fn a_replica_that_held_every_record_before_the_cut_goes_on() {
+    let dir = TempDir::new("past-compaction");
+    let mut primary = primary(&dir);
+    let mut replica = dir.copy_of(&mut primary, "replica");
+    commit(&mut primary, "player/1/gems", "150");
+    catch_up(&mut primary, &mut replica, MAX_SENT);
+    let mut primary = compacted(&dir, primary, "primary");
+    commit(&mut primary, "player/1/gems", "175");
+    commit(&mut primary, "player/2/gems", "8");
+
+    catch_up(&mut primary, &mut replica, MAX_SENT);
+
+    assert_same(&replica, &primary);
+}

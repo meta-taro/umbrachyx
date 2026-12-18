@@ -63,6 +63,12 @@ usage: umbrachyx <command> ...   (log file: $UMBRACHYX_DB, default umbrachyx.log
                               plain-async also answers a SET before it is on
                               disk. Only before the table's first write
   tables                      every declared table and its engine
+  compact                     shortens what the log holds and what opening it
+                              reads: the puts to tables that keep no history
+                              come to each key's last, and every other record
+                              stays as it was. Not while a server has the log
+                              open. Replicas and backups that hold fewer
+                              records than the log has now are made again
   export                      every record of the log as a line of JSON, for
                               jq and grep: commits with their changes,
                               branches, tables, rejections and erasures
@@ -341,6 +347,10 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
     let reserve = if command == "serve" { LOG_RESERVE } else { 0 };
     let storage =
         FileStorage::open_reserving(path.as_ref(), reserve).map_err(|e| format!("{path}: {e}"))?;
+    // The values stay as they are, sealed: no key is needed.
+    if command == "compact" {
+        return compact(storage, &path);
+    }
     let keys_path = format!("{path}.keys");
     let key_storage: Box<dyn KeyStorage + Send> = Box::new(FileKeyStorage::new(keys_path.as_ref()));
     let keys = Keys::open(key_storage).map_err(|e| format!("{keys_path}: {e}"))?;
@@ -376,6 +386,18 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
 
 /// Prints every record of the log, a line of JSON each. A reader that
 /// stops early, such as `head`, is not an error.
+fn compact(storage: FileStorage, path: &str) -> Result<ExitCode, String> {
+    match umbrachyx::log::compact(storage).map_err(|e| format!("{path}: {e}"))? {
+        None => println!("nothing written since the log was last compacted"),
+        Some(done) => println!(
+            "compacted {} records: {} kept as they were and the last puts of {} keys, \
+             {} bytes",
+            done.records, done.kept, done.keys, done.base_len
+        ),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn export(
     storage: FileStorage,
     keys: Keys<Box<dyn KeyStorage + Send>>,

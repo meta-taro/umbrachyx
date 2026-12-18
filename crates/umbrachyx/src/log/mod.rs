@@ -4,6 +4,8 @@
 //! tree and the history are rebuilt from this log, so if the log is wrong,
 //! everything above it is wrong too.
 
+mod base;
+mod compact;
 mod copy;
 mod header;
 pub(crate) mod record;
@@ -12,8 +14,10 @@ mod storage;
 use std::fmt;
 use std::io;
 
+use base::BaseHeader;
 use header::{Header, Start};
 
+pub use compact::{Compacted, compact};
 pub(crate) use copy::CopyCheck;
 pub(crate) use header::HEADER_LEN;
 pub use header::LogId;
@@ -118,8 +122,13 @@ fn scan_after_header(bytes: &[u8], keep: bool) -> Result<record::Scan, LogError>
 }
 
 /// The records of a log that was just opened, decoded one at a time
-/// from the bytes read then. See [`Log::open_lazily`].
+/// from the bytes read then, each with its number. See
+/// [`Log::open_lazily`].
 pub(crate) struct Recorded {
+    /// What the base of a compacted log keeps, handed out first.
+    base: std::vec::IntoIter<(u64, Record)>,
+    /// The number of the file's first record.
+    first: u64,
     bytes: Vec<u8>,
     /// Where each record's frame ends in `bytes`.
     ends: Vec<u64>,
@@ -127,22 +136,28 @@ pub(crate) struct Recorded {
 }
 
 impl Iterator for Recorded {
-    /// A record, or that the frame written whole in its place does not
-    /// decode: damage, as [`Log::open`] reports it.
-    type Item = Result<Record, LogError>;
+    /// A record with its number, or that the frame written whole in its
+    /// place does not decode: damage, as [`Log::open`] reports it.
+    type Item = Result<(u64, Record), LogError>;
 
     fn next(&mut self) -> Option<Self::Item> {
+        if let Some(entry) = self.base.next() {
+            return Some(Ok(entry));
+        }
         let end = *self.ends.get(self.next)? as usize;
         let start = match self.next.checked_sub(1) {
             Some(before) => self.ends[before] as usize,
             None => HEADER_LEN,
         };
+        let number = self.first + self.next as u64;
         self.next += 1;
         Some(
-            record::decode_frame(&self.bytes[start..end]).ok_or(LogError::Corrupt {
-                offset: start as u64,
-                reason: "checksummed payload does not decode",
-            }),
+            record::decode_frame(&self.bytes[start..end])
+                .map(|record| (number, record))
+                .ok_or(LogError::Corrupt {
+                    offset: start as u64,
+                    reason: "checksummed payload does not decode",
+                }),
         )
     }
 }
@@ -216,8 +231,10 @@ impl<S: Storage> Log<S> {
     /// tail left by an interrupted write is cut off before anything new is
     /// appended.
     pub fn open(storage: S) -> Result<(Self, Vec<Record>), LogError> {
-        let (log, _, scan) = Self::open_keeping(storage, true)?;
-        Ok((log, scan.records))
+        let (log, _, scan, base) = Self::open_keeping(storage, true)?;
+        let mut records: Vec<Record> = base.into_iter().map(|(_, record)| record).collect();
+        records.extend(scan.records);
+        Ok((log, records))
     }
 
     /// As [`Self::open`], with the records handed out one at a time as
@@ -231,8 +248,10 @@ impl<S: Storage> Log<S> {
     /// record has been taken and [`Self::settle`] called, the file is as
     /// it was found: a log that turns out to be damaged is not cut.
     pub(crate) fn open_lazily(storage: S) -> Result<(Self, Recorded), LogError> {
-        let (log, bytes, _) = Self::open_keeping(storage, false)?;
+        let (log, bytes, _, base) = Self::open_keeping(storage, false)?;
         let recorded = Recorded {
+            base: base.into_iter(),
+            first: log.header.first_record,
             bytes,
             ends: log.ends.clone(),
             next: 0,
@@ -240,19 +259,18 @@ impl<S: Storage> Log<S> {
         Ok((log, recorded))
     }
 
-    fn open_keeping(mut storage: S, keep: bool) -> Result<(Self, Vec<u8>, record::Scan), LogError> {
+    #[allow(clippy::type_complexity)]
+    fn open_keeping(
+        mut storage: S,
+        keep: bool,
+    ) -> Result<(Self, Vec<u8>, record::Scan, Vec<(u64, Record)>), LogError> {
         let bytes = storage.read_all()?;
         let (header, mut scan) = match header::read(&bytes) {
             Start::Header(header) => (header, scan_after_header(&bytes, keep)?),
             Start::Newer(version) => return Err(LogError::NewerFormat { version }),
             Start::None => (Self::start(&mut storage, &bytes)?, record::Scan::default()),
         };
-        if header.first_record != 0 {
-            return Err(LogError::Corrupt {
-                offset: 0,
-                reason: "the file is not the first of its log",
-            });
-        }
+        let base = Self::read_base(&mut storage, &header)?;
         let valid_len = HEADER_LEN as u64 + scan.valid_len;
         let has_torn_tail = valid_len < bytes.len() as u64;
         let mut log = Self {
@@ -276,7 +294,44 @@ impl<S: Storage> Log<S> {
         if keep {
             log.settle()?;
         }
-        Ok((log, bytes, scan))
+        Ok((log, bytes, scan, base))
+    }
+
+    /// What the base keeps of the records before a file that does not
+    /// begin a log: none for one that does. The base has to be of this
+    /// log and stand for exactly the records before the file, with the
+    /// chain the file's header carries; anything else is a file that was
+    /// not cut from the log its header names, and it is refused.
+    fn read_base(storage: &mut S, header: &Header) -> Result<Vec<(u64, Record)>, LogError> {
+        if header.first_record == 0 {
+            return Ok(Vec::new());
+        }
+        let Some(bytes) = storage.read_base(header.first_record)? else {
+            return Err(LogError::Corrupt {
+                offset: 0,
+                reason: "the log begins after a base that is not there",
+            });
+        };
+        let base = base::decode(&bytes)?;
+        let expected = BaseHeader {
+            id: header.id,
+            records: header.first_record,
+            chain: header.chain_before,
+        };
+        if base.header != expected {
+            return Err(LogError::Corrupt {
+                offset: 0,
+                reason: "the base is not the one the log begins after",
+            });
+        }
+        Ok(base.entries)
+    }
+
+    /// The number of the first record the file holds: 0 unless the log
+    /// was compacted, and then how many records its base stands for.
+    /// Records before it can no longer be read or chained one by one.
+    pub fn first_record(&self) -> u64 {
+        self.header.first_record
     }
 
     /// Cuts a torn tail off the file, if opening found one, and syncs.
@@ -390,17 +445,28 @@ impl<S: Storage> Log<S> {
     /// come before it, which stays true however the log is later laid
     /// out in files.
     pub fn records(&self) -> u64 {
-        self.ends.len() as u64
+        self.header.first_record + self.ends.len() as u64
+    }
+
+    /// Which of the records the file holds is the `records`th of the
+    /// log, or `None` for one before the file, which only a base holds.
+    fn local(&self, records: u64) -> Option<u64> {
+        records.checked_sub(self.header.first_record)
     }
 
     /// The chain over the first `records` records, or `None` if the log
-    /// holds fewer. A replica that holds as many says what its own chain
-    /// is; if the two differ, it does not hold this log's records and
-    /// must not be sent what follows them.
+    /// holds fewer, or if they end before the records the file holds,
+    /// where a compacted log can no longer say (ask
+    /// [`Self::first_record`]). A replica that holds as many says what
+    /// its own chain is; if the two differ, it does not hold this log's
+    /// records and must not be sent what follows them.
     pub fn chain_at(&mut self, records: u64) -> io::Result<Option<Chain>> {
         if records > self.records() {
             return Ok(None);
         }
+        let Some(records) = self.local(records) else {
+            return Ok(None);
+        };
         if records >= self.chained.0 {
             self.chain_up_to(records)?;
             self.answered = self.chained;
@@ -436,11 +502,12 @@ impl<S: Storage> Log<S> {
             .map_or(HEADER_LEN as u64, |n| self.ends[n]);
         let within = self.ends[done..].partition_point(|&end| end - start <= max_len);
         self.chain_up_to((done + within.max(1)) as u64)?;
-        Ok(self.chained.0 < self.records())
+        Ok(self.chained.0 < self.ends.len() as u64)
     }
 
     /// Carries the chain worked out so far on to the first `until`
-    /// records, keeping it after each `CHAIN_EVERY` on the way.
+    /// records the file holds, keeping it after each `CHAIN_EVERY` on the
+    /// way. Here and below, records are counted from the file's first.
     fn chain_up_to(&mut self, until: u64) -> io::Result<()> {
         while self.chained.0 < until {
             let (done, chain) = self.chained;
@@ -480,9 +547,10 @@ impl<S: Storage> Log<S> {
     /// holds them: whole frames only, as many as fit in `max_bytes` and
     /// at least one if there is one. Only acknowledged records are ever
     /// here: a record still being written, or one whose sync failed, has
-    /// no number yet.
+    /// no number yet. Nothing for records before the file's first, which
+    /// only a base holds (ask [`Self::first_record`]).
     pub fn read_after(&mut self, records: u64, max_bytes: usize) -> io::Result<Vec<u8>> {
-        let Ok(first) = usize::try_from(records) else {
+        let Some(Ok(first)) = self.local(records).map(usize::try_from) else {
             return Ok(Vec::new());
         };
         if first >= self.ends.len() {
@@ -499,9 +567,11 @@ impl<S: Storage> Log<S> {
 
     /// How many bytes the frames of the records after the first `from`
     /// and up to the first `to` take, or `None` if the log does not hold
-    /// `to` records or `to` is not after `from`.
+    /// `to` records or `to` is not after `from`, or `from` is before the
+    /// file's first record.
     pub fn span(&self, from: u64, to: u64) -> Option<u64> {
-        let (from, to) = (usize::try_from(from).ok()?, usize::try_from(to).ok()?);
+        let from = usize::try_from(self.local(from)?).ok()?;
+        let to = usize::try_from(self.local(to)?).ok()?;
         if to <= from || to > self.ends.len() {
             return None;
         }
@@ -512,7 +582,7 @@ impl<S: Storage> Log<S> {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.ends.is_empty()
+        self.records() == 0
     }
 
     /// What the log's file starts with.
@@ -531,6 +601,12 @@ impl<S: Storage> Log<S> {
     /// storage's own handle as the chain is.
     pub(crate) fn read_file(&mut self, offset: u64, len: usize) -> io::Result<Vec<u8>> {
         self.storage.read_at(offset, len)
+    }
+
+    /// The storage underneath, for a compaction to put the base beside
+    /// and replace the file once the log has been read.
+    pub(crate) fn into_storage(self) -> S {
+        self.storage
     }
 
     /// The storage underneath, for the simulation to inject faults into.

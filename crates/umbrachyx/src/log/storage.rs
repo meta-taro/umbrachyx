@@ -6,7 +6,7 @@
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub trait Storage {
@@ -28,6 +28,30 @@ pub trait Storage {
             .and_then(|start| bytes.get(start..start.checked_add(len)?))
             .map(<[u8]>::to_vec)
             .ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))
+    }
+    /// The base a compacted log's file begins after, which stands for its
+    /// first `records` records, or `None` if there is none.
+    fn read_base(&mut self, records: u64) -> io::Result<Option<Vec<u8>>> {
+        let _ = records;
+        Ok(None)
+    }
+    /// Puts a base in place for the first `records` records, whole or not
+    /// at all, and durable before it returns.
+    fn write_base(&mut self, records: u64, bytes: &[u8]) -> io::Result<()> {
+        let _ = (records, bytes);
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// Removes every base but the one for the first `keep` records.
+    fn remove_bases_except(&mut self, keep: u64) -> io::Result<()> {
+        let _ = keep;
+        Ok(())
+    }
+    /// Replaces everything written with `bytes`, at once: after a crash
+    /// at any point, what is there is either all of what was or all of
+    /// `bytes`. Durable before it returns.
+    fn replace(&mut self, bytes: &[u8]) -> io::Result<()> {
+        let _ = bytes;
+        Err(io::ErrorKind::Unsupported.into())
     }
     /// What a new log is named by: sixteen bytes no other log has, and the
     /// time in microseconds since the Unix epoch. Asked once, when a log
@@ -70,6 +94,8 @@ pub struct FileStorage {
     /// Bytes zeroed ahead at a time, or zero to let each append grow the
     /// file.
     reserve: u64,
+    /// The file's path, beside which a compacted log keeps its base.
+    path: PathBuf,
 }
 
 /// Zeros are written this many bytes at a time.
@@ -113,7 +139,20 @@ impl FileStorage {
             len,
             reserved: len,
             reserve,
+            path: path.to_path_buf(),
         })
+    }
+
+    /// The path of a file beside the log, named by the log's own name
+    /// and `suffix`.
+    fn beside(&self, suffix: &str) -> PathBuf {
+        let mut name = self.path.file_name().unwrap_or_default().to_os_string();
+        name.push(suffix);
+        self.path.with_file_name(name)
+    }
+
+    fn base_path(&self, records: u64) -> PathBuf {
+        self.beside(&format!(".base-{records}"))
     }
 
     /// Zeroes the file from `from` up to `to`.
@@ -176,7 +215,73 @@ pub(crate) fn sync_parent_dir(_path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Writes `bytes` to a new file at `path`, made durable, then renames it
+/// to `to` and makes the rename durable: after a crash, `to` is what it
+/// was or all of `bytes`.
+fn write_then_rename(path: &Path, to: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(path, to)?;
+    sync_parent_dir(to)
+}
+
 impl Storage for FileStorage {
+    fn read_base(&mut self, records: u64) -> io::Result<Option<Vec<u8>>> {
+        match std::fs::read(self.base_path(records)) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn write_base(&mut self, records: u64, bytes: &[u8]) -> io::Result<()> {
+        let to = self.base_path(records);
+        write_then_rename(&self.beside(&format!(".base-{records}.new")), &to, bytes)
+    }
+
+    /// Every file beside the log named as a base or a base being
+    /// written, but the one kept.
+    fn remove_bases_except(&mut self, keep: u64) -> io::Result<()> {
+        let prefix = format!(
+            "{}.base-",
+            self.path.file_name().unwrap_or_default().to_string_lossy()
+        );
+        let kept = format!("{prefix}{keep}");
+        let dir = match self.path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            Some(dir) => dir.to_path_buf(),
+            None => PathBuf::from("."),
+        };
+        let mut removed = false;
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with(&prefix) && name != kept {
+                std::fs::remove_file(entry.path())?;
+                removed = true;
+            }
+        }
+        if removed {
+            sync_parent_dir(&self.path)?;
+        }
+        Ok(())
+    }
+
+    /// The new contents go to a file beside the log and are renamed over
+    /// it; the lock is then taken on the new file before the old handle
+    /// is let go.
+    fn replace(&mut self, bytes: &[u8]) -> io::Result<()> {
+        write_then_rename(&self.beside(".new"), &self.path, bytes)?;
+        let replaced = Self::open_reserving(&self.path, self.reserve)?;
+        *self = replaced;
+        Ok(())
+    }
+
     fn read_all(&mut self) -> io::Result<Vec<u8>> {
         let mut bytes = Vec::new();
         self.file.seek(SeekFrom::Start(0))?;

@@ -89,6 +89,10 @@ pub enum Refusal {
     /// The replica asked for everything through an erasure, and that is
     /// more than a primary sends at once ([`MAX_THROUGH`]).
     TooFar,
+    /// The primary's log was compacted after this many records, and the
+    /// replica holds fewer: the records it lacks are no longer kept one
+    /// by one.
+    Compacted { first: u64 },
 }
 
 impl fmt::Display for Refusal {
@@ -115,6 +119,12 @@ impl fmt::Display for Refusal {
                  destroyed, and the erasure is further on than a primary sends at once ({} \
                  MiB): make the replica again from a new backup",
                 MAX_THROUGH / (1024 * 1024)
+            ),
+            Self::Compacted { first } => write!(
+                f,
+                "the primary's log was compacted at record {first}, and this replica holds \
+                 fewer: the records it lacks are no longer kept one by one. Make the replica \
+                 again from a new backup"
             ),
         }
     }
@@ -405,6 +415,10 @@ impl<S: Storage, C: Clock> Feed for Store<S, C> {
         let records = self.log.records();
         if held.records > records {
             return Ok(Err(Refusal::Fewer { records }));
+        }
+        let first = self.log.first_record();
+        if held.records < first {
+            return Ok(Err(Refusal::Compacted { first }));
         }
         if self.log_chain(held.records)? != Some(held.chain) {
             return Ok(Err(Refusal::Diverged));

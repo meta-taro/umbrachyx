@@ -1,0 +1,13 @@
+before open 1: 2.76 s
+before open 2: 2.55 s
+before open 3: 2.73 s
+before log bytes: 455043945
+compacted 3130 records: 2 kept as they were and the last puts of 993210 keys, 90382443 bytes
+compact took: 6.94 s
+plain.log: 80 bytes
+plain.log.base-3130: 90382443 bytes
+after open 1: 0.60 s
+after open 2: 0.70 s
+after open 3: 0.72 s
+after log+base bytes: 90382523
+a key reads: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
