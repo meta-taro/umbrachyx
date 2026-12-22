@@ -124,6 +124,9 @@ fn a_restored_backup_answers_a_resend() {
     let first = first_write(&mut store);
     let mut target = DirTarget::open(&dir.path("backup")).expect("opens the backup");
     store.backup(&mut target).expect("backs up");
+    // The backup is locked while it is written to, and on Windows nothing
+    // reads it until that ends.
+    drop(target);
     drop(store);
 
     let mut log = FileStorage::open(&dir.path("restored")).expect("opens file");
