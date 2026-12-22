@@ -1751,6 +1751,13 @@ checker to hold the shared secret that mints tokens.
   answered with its commit although the key now holds what the first
   send wrote. A resend inside the same group as the first send is found
   too, and answered with the same commit.
+- **A resend waits for a replica as a write does.** On a store that
+  answers writes only once a replica holds them, a resend writes no
+  record, yet its answer says the write is safe: it is answered only
+  once a replica holds the log as far as it goes, and with
+  `NOTREPLICATED` if none does in time. Without this, a write answered
+  `NOTREPLICATED` before a restart (after which the store knows of no
+  replica holding anything) would be answered `OK` when sent again.
 - **The name is in the log with the commit; the index is made from the
   log.** Every commit record ends with an optional `once`, and the index
   from writer and name to commit is rebuilt whenever the log is
@@ -1761,6 +1768,9 @@ checker to hold the shared secret that mints tokens.
   the log can be compared with a guessed value after the subject is
   erased. A resend of a write whose subject was erased in between is
   refused as another write, since its value now seals under a new key.
+  Keys are made for every write of a group before any is looked at, so
+  such a resend still makes the subject a new key, though nothing is
+  written under it.
   The name is not part of the commit's id.
   - **The log's format version went from 3 to 4.** Version 3 frames are
     still read, their commits without a name. Every record this version
