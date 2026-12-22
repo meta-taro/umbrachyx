@@ -328,6 +328,7 @@ fn request(branch: &str, edits: Vec<Edit>, who: &str) -> CommitRequest {
         branch: branch.to_owned(),
         edits,
         provenance: by(who, "grouped"),
+        once: None,
     }
 }
 

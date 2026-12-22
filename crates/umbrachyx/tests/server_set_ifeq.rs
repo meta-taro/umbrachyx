@@ -281,7 +281,7 @@ fn options_that_are_not_taken_are_errors_and_set_nothing() {
     let dir = TempDir::new("options");
     let (_committer, address) = serve(dir.store());
     let mut client = connect(address);
-    let unsupported = "-ERR SET options other than NX, XX and IFEQ, and GET with NX or IFEQ, \
+    let unsupported = "-ERR SET options other than NX, XX, IFEQ and ONCE, and GET with NX or IFEQ, \
                        are not supported";
 
     for (options, error) in [

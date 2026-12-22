@@ -14,6 +14,15 @@
 //! taken: a write that was made is answered without what it replaced,
 //! and here that is a value the client did not name.
 //!
+//! `ONCE id` names the write, as the MCP `commit` tool's `once` does:
+//! a client whose reply never came sends the same `SET` with the same
+//! `id`, and is answered as the first time with nothing written twice
+//! (see `store::once`). A resend of a conditional `SET` that was made is
+//! answered `OK` although the key no longer holds what the condition
+//! asked for: the write that changed it was this one. Another value
+//! under the same `id` is refused. A key of a table that keeps no
+//! history is written without a commit and takes no `ONCE`.
+//!
 //! The serving thread does not compare: a write another connection
 //! queued could land between its look and its write. The comparison
 //! goes with the write to the thread that applies writes, and is made
@@ -23,7 +32,14 @@ use super::resp::Reply;
 use super::session::Session;
 use super::{Server, Step, set_reply};
 use crate::log::Edit;
-use crate::store::{Expected, Holds, Pending, PendingPut, StoreError};
+use crate::store::{CommitRequest, Expected, Holds, Pending, PendingPut, StoreError, check_once};
+
+/// The options of a `SET`: a precondition, and a name for the write.
+pub(super) struct SetOptions {
+    pub(super) condition: Option<Condition>,
+    /// What `ONCE` named the write, if it was given.
+    pub(super) once: Option<String>,
+}
 
 /// What the options of a `SET` ask for.
 pub(super) struct Condition {
@@ -34,12 +50,13 @@ pub(super) struct Condition {
     returns_previous: bool,
 }
 
-impl Condition {
-    /// The options after the key and the value of a `SET`: `None` if
-    /// there are none, and an error for any this server does not take.
-    pub(super) fn parse(options: &[Vec<u8>]) -> Result<Option<Self>, Reply> {
+impl SetOptions {
+    /// The options after the key and the value of a `SET`, and an error
+    /// for any this server does not take.
+    pub(super) fn parse(options: &[Vec<u8>]) -> Result<Self, Reply> {
         let mut holds = None;
         let mut returns_previous = false;
+        let mut once = None;
         let mut options = options.iter();
         while let Some(option) = options.next() {
             // A second condition is a syntax error, as in Valkey: the
@@ -53,6 +70,9 @@ impl Condition {
                 holds.replace(Holds::Value(value.clone())).is_some()
             } else if option.eq_ignore_ascii_case(b"GET") {
                 std::mem::replace(&mut returns_previous, true)
+            } else if option.eq_ignore_ascii_case(b"ONCE") {
+                let name = options.next().ok_or_else(syntax_error)?;
+                once.replace(once_named(name)?).is_some()
             } else {
                 return Err(unsupported());
             };
@@ -60,17 +80,36 @@ impl Condition {
                 return Err(syntax_error());
             }
         }
-        match holds {
+        let condition = match holds {
             // What an `XX` that was made replaced is not known here.
-            Some(Holds::Anything) | None if returns_previous => Err(unsupported()),
-            Some(holds) => Ok(Some(Self {
+            Some(Holds::Anything) | None if returns_previous => return Err(unsupported()),
+            Some(holds) => Some(Condition {
                 holds,
                 returns_previous,
-            })),
-            None => Ok(None),
-        }
+            }),
+            None => None,
+        };
+        Ok(Self { condition, once })
     }
+}
 
+/// Whether the options are `ONCE` and its name and nothing else: a
+/// `SET` that reads nothing of the key.
+pub(super) fn is_once_alone(options: &[Vec<u8>]) -> bool {
+    matches!(options, [option, _] if option.eq_ignore_ascii_case(b"ONCE"))
+}
+
+/// The text `ONCE` names a write by, refused unless it is short and
+/// visible.
+fn once_named(name: &[u8]) -> Result<String, Reply> {
+    let refused = |error: StoreError| Reply::Error(format!("ERR {error}"));
+    let name = String::from_utf8(name.to_vec())
+        .map_err(|_| refused(StoreError::BadOnce("must be visible ASCII characters")))?;
+    check_once(&name).map_err(refused)?;
+    Ok(name)
+}
+
+impl Condition {
     /// What the key held before a `SET` that was made, for the reply to
     /// `GET`, if it was given: the condition says it.
     fn previous(&self) -> Option<Option<Vec<u8>>> {
@@ -88,7 +127,8 @@ fn syntax_error() -> Reply {
 
 fn unsupported() -> Reply {
     Reply::Error(
-        "ERR SET options other than NX, XX and IFEQ, and GET with NX or IFEQ, are not supported"
+        "ERR SET options other than NX, XX, IFEQ and ONCE, and GET with NX or IFEQ, are not \
+         supported"
             .to_owned(),
     )
 }
@@ -140,6 +180,7 @@ impl Server {
         key: &[u8],
         value: &[u8],
         condition: Condition,
+        once: Option<String>,
         session: &Session,
     ) -> Step {
         let edits = vec![Edit {
@@ -152,21 +193,43 @@ impl Server {
             holds: condition.holds,
         };
         let write = if self.reader.view().is_plain(key) {
+            if once.is_some() {
+                return Step::Reply(once_without_history());
+            }
             Write::Put(self.writer.put_if(edits, expected))
         } else {
-            let provenance = session.provenance("SET");
-            Write::Commit(
-                self.writer
-                    .send_if(&self.branch, edits, provenance, expected),
-            )
+            let request = CommitRequest {
+                branch: self.branch.to_string(),
+                edits,
+                provenance: session.provenance("SET"),
+                once,
+            };
+            Write::Commit(self.writer.send_request(request, Some(expected)))
         };
         Step::Conditional(Box::new(Conditional { write, previous }))
     }
 }
 
+/// What a `SET` with `ONCE` to a key of a table without history is
+/// answered: such a write is no commit, and nothing records its name.
+pub(super) fn once_without_history() -> Reply {
+    Reply::Error(
+        "ERR ONCE is taken only for keys of tables that keep their history: a table that \
+         keeps none records no name for a write"
+            .to_owned(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl Condition {
+        /// The condition alone of the options.
+        fn parse(options: &[Vec<u8>]) -> Result<Option<Self>, Reply> {
+            SetOptions::parse(options).map(|options| options.condition)
+        }
+    }
 
     fn options(words: &[&str]) -> Vec<Vec<u8>> {
         words.iter().map(|word| word.as_bytes().to_vec()).collect()
@@ -246,5 +309,33 @@ mod tests {
         };
         assert_eq!(condition.holds, Holds::Value(b"GET".to_vec()));
         assert!(!condition.returns_previous);
+    }
+
+    #[test]
+    fn once_is_read_with_any_condition_in_any_place() {
+        for words in [
+            &["ONCE", "a-1"][..],
+            &["once", "a-1", "NX"],
+            &["IFEQ", "x", "Once", "a-1", "GET"],
+        ] {
+            let parsed = SetOptions::parse(&options(words));
+
+            let Ok(parsed) = parsed else {
+                panic!("{words:?} is taken");
+            };
+            assert_eq!(parsed.once.as_deref(), Some("a-1"), "{words:?}");
+        }
+    }
+
+    #[test]
+    fn once_without_a_name_or_twice_is_a_syntax_error() {
+        for words in [&["ONCE"][..], &["ONCE", "a", "ONCE", "b"], &["NX", "ONCE"]] {
+            let parsed = SetOptions::parse(&options(words));
+
+            let Err(Reply::Error(message)) = parsed else {
+                panic!("{words:?} is refused");
+            };
+            assert_eq!(message, "ERR syntax error", "{words:?}");
+        }
     }
 }

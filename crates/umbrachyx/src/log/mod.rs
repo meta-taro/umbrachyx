@@ -662,6 +662,7 @@ mod tests {
             approved_by: None,
             time: u64::from(n),
             merged: None,
+            once: None,
         })
     }
 

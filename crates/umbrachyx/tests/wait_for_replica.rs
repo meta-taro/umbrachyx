@@ -16,7 +16,8 @@ use umbrachyx::log::{Edit, Engine, FileStorage};
 use umbrachyx::store::backup::{DirSource, DirTarget, restore};
 use umbrachyx::store::follow::{MAX_SENT, follow_once};
 use umbrachyx::store::{
-    CommitId, Committer, MAIN_BRANCH, Provenance, Store, StoreError, SystemClock, Writer,
+    CommitId, CommitRequest, Committer, MAIN_BRANCH, Pending, Provenance, Store, StoreError,
+    SystemClock, Writer,
 };
 
 type FileStore = Store<FileStorage, SystemClock>;
@@ -393,4 +394,120 @@ fn a_question_is_answered_while_a_write_waits_for_a_replica() {
     let written = waiting.join().expect("the writer ends").expect("commits");
     // The write is in the log and readers see it, so the question does.
     assert_eq!(head, Some(written));
+}
+
+/// A write sent again under its `once`, as `SET ... ONCE` or the MCP
+/// `commit` tool send it.
+fn refund(writer: &Writer) -> Pending {
+    writer.send_request(
+        CommitRequest {
+            branch: MAIN_BRANCH.to_owned(),
+            edits: vec![set("player/1/gems", "150")],
+            provenance: by("agent:shop", "refund for ticket 8812"),
+            once: Some("refund-8812".to_owned()),
+        },
+        None,
+    )
+}
+
+/// A write sent again is answered with the commit the first send made,
+/// but no sooner than a replica holds that commit: the answer says the
+/// write is on a replica, whichever send it goes to.
+#[test]
+fn a_write_sent_again_is_answered_only_once_a_replica_holds_it() {
+    let dir = TempDir::new("once");
+    // No replica asks until the second send has waited a while.
+    let (primary, replica) = pair(&dir, LONG);
+    let writer = primary.writer();
+    let before = writer.held_records();
+    let send = || {
+        let writer = primary.writer();
+        thread::spawn(move || refund(&writer).wait())
+    };
+    let first = send();
+    let start = std::time::Instant::now();
+    while writer.held_records() == before {
+        assert!(start.elapsed() < LONG, "the write was never written");
+        thread::sleep(Duration::from_millis(1));
+    }
+
+    let again = send();
+    thread::sleep(Duration::from_millis(200));
+
+    assert!(
+        !again.is_finished(),
+        "the second send was answered before any replica held the write: {:?}",
+        again.join()
+    );
+    assert!(!first.is_finished());
+    let _following = Following::start(&primary, &replica);
+    let written = first.join().expect("the writer ends").expect("written");
+    let answered = again.join().expect("the writer ends").expect("answered");
+    assert_eq!(answered, written);
+    assert_eq!(writer.held_records(), before + 1);
+}
+
+/// After a restart the store knows of no replica holding anything. A
+/// write no replica held before it is in the log all the same, and sent
+/// again it writes nothing: the answer still waits for a replica to
+/// hold it.
+#[test]
+fn a_write_sent_again_after_a_restart_waits_for_a_replica_to_hold_it() {
+    let dir = TempDir::new("once-restart");
+    let (primary, replica) = pair(&dir, SHORT);
+    let only_here = refund(&primary.writer()).wait();
+    assert!(
+        matches!(only_here, Err(StoreError::NotReplicated)),
+        "{only_here:?}"
+    );
+    let primary = Committer::start_waiting_for_a_replica(primary.stop(), LONG);
+    let writer = primary.writer();
+    let before = writer.held_records();
+
+    let again = {
+        let writer = primary.writer();
+        thread::spawn(move || refund(&writer).wait())
+    };
+    thread::sleep(Duration::from_millis(200));
+
+    assert!(
+        !again.is_finished(),
+        "answered before any replica held the write: {:?}",
+        again.join()
+    );
+    let _following = Following::start(&primary, &replica);
+    let answered = again.join().expect("the writer ends").expect("answered");
+    assert_eq!(writer.held_records(), before, "nothing more was written");
+    assert_eq!(
+        writer
+            .ask(|store| store.head(MAIN_BRANCH))
+            .expect("answers"),
+        Some(answered),
+        "answered with the commit written before the restart"
+    );
+}
+
+/// A write no replica held in time is not answered as made when it is
+/// sent again: the store refuses writes until a replica holds
+/// everything, a write sent again among them.
+#[test]
+fn a_write_sent_again_after_no_replica_held_it_is_not_answered_as_made() {
+    let dir = TempDir::new("once-alone");
+    let (primary, _replica) = pair(&dir, SHORT);
+    let writer = primary.writer();
+
+    let only_here = refund(&writer).wait();
+    let again = refund(&writer).wait();
+
+    assert!(
+        matches!(only_here, Err(StoreError::NotReplicated)),
+        "{only_here:?}"
+    );
+    assert!(
+        matches!(
+            again,
+            Err(StoreError::NoReplica | StoreError::NotReplicated)
+        ),
+        "{again:?}"
+    );
 }

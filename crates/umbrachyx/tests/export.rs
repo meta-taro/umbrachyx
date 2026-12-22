@@ -202,11 +202,13 @@ fn commits_written_together_are_a_line_each() {
                     branch: MAIN_BRANCH.to_owned(),
                     edits: vec![set("a/1/x", b"1")],
                     provenance: by("seed", "one"),
+                    once: None,
                 },
                 CommitRequest {
                     branch: MAIN_BRANCH.to_owned(),
                     edits: vec![set("a/1/x", b"2")],
                     provenance: by("seed", "two"),
+                    once: None,
                 },
             ])
             .expect("writes")

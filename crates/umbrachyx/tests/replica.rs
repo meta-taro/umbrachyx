@@ -114,11 +114,13 @@ fn write_history(store: &mut SealedStore) {
                 branch: "agent".to_owned(),
                 edits: vec![set("player/1/gems", "150")],
                 provenance: by("agent-7", "ticket 8812"),
+                once: None,
             },
             CommitRequest {
                 branch: "agent".to_owned(),
                 edits: vec![set("pos/1/x", "4")],
                 provenance: by("agent-7", "moved"),
+                once: None,
             },
         ])
         .expect("writes");

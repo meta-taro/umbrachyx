@@ -55,6 +55,7 @@ fn write_history(store: &mut FileStore, commits: usize) {
                 branch: MAIN_BRANCH.to_owned(),
                 edits: vec![set(KEY.to_owned(), n.to_string())],
                 provenance: by("bought a potion"),
+                once: None,
             })
             .collect::<Vec<_>>();
         written += requests.len();

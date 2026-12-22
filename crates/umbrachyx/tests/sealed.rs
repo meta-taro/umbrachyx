@@ -380,6 +380,7 @@ fn commits_written_together_make_their_new_keys_with_one_write() {
                 set(&format!("player/{n}/item"), "sword"),
             ],
             provenance: by("game:signup", "new player"),
+            once: None,
         })
         .collect();
 

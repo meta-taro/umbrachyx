@@ -53,6 +53,7 @@ fn pass(store: &mut FileStore, table: &str, sets: usize) {
                     value: Some(vec![b'x'; VALUE_LEN]),
                 }],
                 provenance: provenance(),
+                once: None,
             })
             .collect::<Vec<_>>();
         written += requests.len();

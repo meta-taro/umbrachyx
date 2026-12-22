@@ -72,6 +72,7 @@ fn make(keys: usize, passes: usize, log: &Path) {
                         why: "SET".to_owned(),
                         approved_by: None,
                     },
+                    once: None,
                 })
                 .collect::<Vec<_>>();
             written += requests.len();

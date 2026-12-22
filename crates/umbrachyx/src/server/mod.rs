@@ -34,7 +34,8 @@
 //!
 //! `SET key value NX`, `XX` and `IFEQ comparison-value` set the key
 //! only if it holds nothing, a value, or the comparison value when the
-//! write is applied (see `set`). Whether it was set says what the key
+//! write is applied, and `ONCE id` makes a `SET` sent again count once
+//! (see `set`). Whether it was set says what the key
 //! held, so from a connection that sent `AUTH` such a `SET` needs a token
 //! that reads the key as well as writes it.
 
@@ -50,7 +51,7 @@ use std::time::Duration;
 use biscuit_auth::PublicKey;
 
 use crate::log::Edit;
-use crate::store::{MAIN_BRANCH, Pending, PendingPut, Reader, StoreError, Writer};
+use crate::store::{CommitRequest, MAIN_BRANCH, Pending, PendingPut, Reader, StoreError, Writer};
 
 mod backups;
 mod event;
@@ -342,19 +343,27 @@ impl Server {
                 // A condition, or `GET`, reads the key: whether the write
                 // is made says what the key holds. So such a `SET` needs a
                 // token that reads the key too, asked before the key is
-                // looked at.
-                let reads = !options.is_empty();
+                // looked at, before the options are read. `ONCE` alone
+                // reads nothing: a resend learns only of the writer's own
+                // write.
+                let reads = !options.is_empty() && !set::is_once_alone(options);
                 let asked = session
                     .may_write(&self.branch, key, self.require_auth)
                     .and_then(|()| match reads {
                         true => session.may_read(&self.branch, key, self.require_auth),
                         false => Ok(()),
                     })
-                    .and_then(|()| set::Condition::parse(options));
+                    .and_then(|()| set::SetOptions::parse(options));
                 match asked {
-                    Ok(None) => return Some(self.set(key, value, session)),
-                    Ok(Some(condition)) => {
-                        return Some(self.set_if(key, value, condition, session));
+                    Ok(set::SetOptions {
+                        condition: None,
+                        once,
+                    }) => return Some(self.set(key, value, once, session)),
+                    Ok(set::SetOptions {
+                        condition: Some(condition),
+                        once,
+                    }) => {
+                        return Some(self.set_if(key, value, condition, once, session));
                     }
                     Err(refused) => refused,
                 }
@@ -424,12 +433,24 @@ impl Server {
     /// A commit to the branch served, or a put when the key's table
     /// keeps no history. Tables are declared while no server holds the
     /// log, so the view this reads cannot be behind on them.
-    fn set(&self, key: &[u8], value: &[u8], session: &Session) -> Step {
+    fn set(&self, key: &[u8], value: &[u8], once: Option<String>, session: &Session) -> Step {
         let edit = Edit {
             key: key.to_vec(),
             value: Some(value.to_vec()),
         };
         let view = self.reader.view();
+        if let Some(once) = once {
+            if view.is_plain(key) {
+                return Step::Reply(set::once_without_history());
+            }
+            let request = CommitRequest {
+                branch: self.branch.to_string(),
+                edits: vec![edit],
+                provenance: session.provenance("SET"),
+                once: Some(once),
+            };
+            return Step::Sent(self.writer.send_request(request, None));
+        }
         if let Some(held) = view.held_early(key, value) {
             return Step::Early(Edit {
                 key: edit.key,

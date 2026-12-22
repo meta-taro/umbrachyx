@@ -165,6 +165,7 @@ mod tests {
             approved_by: None,
             time: 1_765_000_000_000_000,
             merged: None,
+            once: None,
         }
     }
 

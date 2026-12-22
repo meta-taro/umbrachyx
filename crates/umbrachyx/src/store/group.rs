@@ -11,6 +11,7 @@
 
 use std::collections::HashMap;
 
+use super::once::{self, Asked};
 use super::{
     Clock, CommitId, CommitRequest, Expected, Outcome, Provenance, Request, Store, StoreError,
     new_commit,
@@ -29,6 +30,9 @@ pub(super) struct Group {
     pub(super) is_early: bool,
     /// Kept only if a request of the group asks what a key holds.
     ahead: Option<Ahead>,
+    /// The `once`s of the commits taken so far, by writer: where each
+    /// commit is in `commits`, and what it asked for.
+    onces: HashMap<(String, String), (usize, Asked)>,
 }
 
 /// What the requests of a group taken so far write to each key, sealed
@@ -50,7 +54,26 @@ impl Group {
             puts: Vec::new(),
             is_early,
             ahead: has_conditions.then(Ahead::default),
+            onces: HashMap::new(),
         }
+    }
+
+    /// Where the commit `who` named with `once` is among those taken so
+    /// far, and what it asked for.
+    pub(super) fn once(&self, who: &str, once: &str) -> Option<(usize, Asked)> {
+        self.onces.get(&(who.to_owned(), once.to_owned())).copied()
+    }
+
+    /// Takes in a commit, noting its `once` if it has one.
+    fn push(&mut self, commit: Commit) {
+        if let Some(name) = &commit.once {
+            let at = self.commits.len();
+            self.onces.insert(
+                (commit.who.clone(), name.clone()),
+                (at, once::asked_by(&commit)),
+            );
+        }
+        self.commits.push(commit);
     }
 
     /// Remembers what a request accepted writes: `edits`, sealed, to
@@ -95,6 +118,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
             branch: branch.to_owned(),
             edits,
             provenance,
+            once: None,
         });
         self.write_if(expected, commit)
     }
@@ -120,6 +144,9 @@ impl<S: Storage, C: Clock> Store<S, C> {
         time: u64,
         group: &mut Group,
     ) -> Result<Outcome, StoreError> {
+        if let Some(outcome) = self.sent_before(&request, group) {
+            return Ok(outcome);
+        }
         let refusal = match &request {
             Request::Commit(request) => self
                 .require_branch(&request.branch)
@@ -143,7 +170,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
                 request.edits = self.seal(request.edits)?;
                 group.is_early = false;
                 group.note(Some(&request.branch), &request.edits);
-                group.commits.push(new_commit(request, time, None));
+                group.push(new_commit(request, time, None));
                 Ok(Outcome::Commit)
             }
             Request::Put(edits) => {

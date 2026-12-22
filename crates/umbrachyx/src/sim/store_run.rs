@@ -378,6 +378,7 @@ impl Run {
                 branch: branch.clone(),
                 edits: edits.clone(),
                 provenance: provenance(step),
+                once: None,
             })
             .collect();
         for result in self.store.commit_all(requests)? {

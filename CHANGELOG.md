@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **The same write sent twice counts once.** The MCP `commit` tool takes
+  an optional `once`, and `SET` takes `ONCE id`: a name the writer
+  chooses per write, such as a UUID. Sent again by the same writer, after
+  a timeout or a lost answer, the write is not made again and is answered
+  with the first commit (`already_written: true` from the MCP tool), also
+  after a restart, on a replica and from a restored backup; the same name
+  with another write is refused. The name is kept in the log with the
+  commit. **The log format is now version 4**: logs written before still
+  open, but a log written by this version cannot be opened by an earlier
+  one. Tables without history (`put`, `plain`, `plain-async`) take no
+  `once` yet. `docs/agents.md`; `docs/decisions.md`, "Writes sent again
+  (`once`)".
 - **A compacted store is backed up and restored with its base.** The
   base is copied beside the backup's copy of the log as `base-N`,
   checked against the copy's header when the backup is checked or
