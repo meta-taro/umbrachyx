@@ -123,7 +123,8 @@ without an entry here is not adopted.
   holds the branch, the keys it sets or removes, who made it, why, who
   approved it and when. It is one frame, so a commit that touches many keys
   is in the log whole or not at all. A new branch names the branch it
-  starts from. The payload starts with a format version; a frame whose
+  starts from. The payload starts with a format version (4 since
+  commits carry `once`; 3 is still read); a frame whose
   checksum holds but which does not decode, whatever its version, stops the
   log from opening rather than being cut as a torn write, because a torn
   write cannot pass the checksum.
@@ -1140,7 +1141,8 @@ checker to hold the shared secret that mints tokens.
 ## The server
 
 - **It speaks the Redis protocol (RESP2) for `GET`, `SET` (alone or with
-  `NX`, `XX` or `IFEQ`) and `PING`.**
+  `NX`, `XX` or `IFEQ`, and `ONCE`, see [Writes sent
+  again](#writes-sent-again-once)) and `PING`.**
   Existing clients work with it, and `valkey-benchmark` can measure it
   and Valkey with the same tool over the same loopback socket, which is
   what makes read latencies comparable.
@@ -1728,6 +1730,58 @@ checker to hold the shared secret that mints tokens.
   time, so one agent works on a database file at a time for now. Serving
   several agents at once would go through the committer, as the Redis
   server does.
+
+## Writes sent again (`once`)
+
+- **The same write sent twice counts once, if the writer names it.** An
+  agent whose write timed out cannot tell whether it was made, and sends
+  it again; without help the store writes it twice. The MCP `commit`
+  tool takes an optional `once`, and `SET` takes `ONCE id`: a name the
+  writer chooses per write, a UUID say, 1 to 128 visible ASCII
+  characters. If the same writer (the `who` its token gives) sent a
+  commit under that name before, nothing is written and the first
+  commit's id is the answer, the MCP tool adding `already_written`.
+- **The same name with another write is refused**, with "`once` was
+  already used for a different write", and nothing is written. Branch,
+  reason and edits are compared, as a hash of them kept beside the
+  index; either answer would be wrong for one of the two writes, and a
+  writer that reuses a name has a bug worth hearing about.
+- **Asked before anything else of the write**, its precondition too: a
+  resend of `SET ... NX` or of a commit with `only_if` that was made is
+  answered with its commit although the key now holds what the first
+  send wrote. A resend inside the same group as the first send is found
+  too, and answered with the same commit.
+- **The name is in the log with the commit; the index is made from the
+  log.** Every commit record ends with an optional `once`, and the index
+  from writer and name to commit is rebuilt whenever the log is
+  replayed: after a restart, on a replica, from a backup, after a
+  compaction (which keeps every commit as it was). The hash of what was
+  asked is not written: it is made again from the commit as the log
+  holds it, its values sealed if the store encrypts them, so nothing in
+  the log can be compared with a guessed value after the subject is
+  erased. A resend of a write whose subject was erased in between is
+  refused as another write, since its value now seals under a new key.
+  The name is not part of the commit's id.
+  - **The log's format version went from 3 to 4.** Version 3 frames are
+    still read, their commits without a name. Every record this version
+    writes is version 4, so a log written by it cannot be opened by an
+    earlier version, and a replica must run this version or a later
+    one before its primary does.
+  - **It costs a byte per commit in the log**, and per name kept, the
+    writer, the name, an id and a hash in memory. A store that holds
+    current values only keeps no index: it writes nothing of its own.
+- **Puts take no name, for now.** Tables declared `plain` or
+  `plain-async` keep no record of who wrote what, and a put sent twice
+  leaves its key holding the same value; the MCP `put` tool takes no
+  `once`, and `SET ... ONCE` to such a table is refused.
+- Not taken:
+  - **Finding a resend by its content**, a commit with the same writer,
+    branch, reason and edits as a recent one. It cannot tell a resend
+    from a second write the writer meant (two equal refunds), and
+    "recent" would be one more guess about time.
+  - **An index kept in memory only**, filled as writes come in. It is
+    empty right after a restart, which is when resends come: the server
+    that died before answering is the reason the writer sends again.
 
 ## Erasing a subject
 

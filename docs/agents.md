@@ -165,6 +165,37 @@ The token must be allowed to read the key named in `only_if`, as for
 `get`; if it is not, the call is refused before anything is compared,
 whether `only_if` names a value or says absent.
 
+`commit` also takes an optional `once`: a name the agent chooses for the
+write, new for each write (a UUID does). If the call times out or its
+answer is lost, the agent calls again with the same `once` and the same
+arguments, and the write is made once:
+
+```json
+{"set": {"player/42/gems": "100"}, "why": "refund for ticket 8812",
+ "once": "7d1e2f3a-0b4c-4d5e-8f60-718293a4b5c6"}
+```
+
+The first call is answered `{"branch": "agent/support", "commit":
+"3f1c...", "already_written": false}`; a call again with the same `once`
+writes nothing and is answered with the same commit and
+`"already_written": true`, also after the store has restarted, and also
+when `only_if` would no longer hold (the first call is what changed the
+key). The same `once` with other arguments (another value, key or `why`)
+is refused, and nothing is written:
+
+```
+`once` was already used for a different write
+```
+
+A `once` is 1 to 128 visible ASCII characters, without spaces. It belongs
+to the agent the token names: two agents may choose the same one. It is
+kept in the log with the commit, so it is found again after a restart,
+on a replica and in a restored backup. `put` takes no `once`: tables
+that keep no history record nothing about who wrote a value, and a put
+sent twice leaves the key holding the same value anyway. Over the Redis
+protocol, `SET key value ONCE id` does the same for a `SET`, with or
+without `NX`, `XX` or `IFEQ`.
+
 `put` is the one write that does not wait for a person. It reaches only
 tables that someone declared `plain` or `plain-async` (sessions, caches,
 counters), which have no branches to hold a write for review; the token
