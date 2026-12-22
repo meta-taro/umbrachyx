@@ -43,8 +43,8 @@ use super::follow::{Feed, Follower};
 use super::replicas::Replicas;
 use super::unsynced::Aside;
 use super::{
-    Clock, CommitId, CommitRequest, Entered, Entering, Expected, Inspect, Provenance, Request,
-    Review, Store, StoreError, View,
+    Clock, CommitId, CommitRequest, Entered, Entering, Expected, Inspect, NO_COMMIT, Provenance,
+    Request, Review, Store, StoreError, View,
 };
 use crate::log::record::{commit_len, edits_len};
 use crate::log::{Edit, LogError, Storage};
@@ -200,7 +200,14 @@ impl<S: Storage, C: Clock> Core<S, C> {
         let after = held.log_records();
         // Not held while waiting: answering a replica reads the store.
         drop(store);
-        let is_held = after == before || self.wait_for_a_replica(after);
+        // A write sent again under its `once` is answered with a commit
+        // already in the log and writes no record; it is answered as made
+        // only once a replica holds the log up to here, as a write is.
+        let names_a_commit = answers
+            .iter()
+            .any(|(_, answer)| matches!(answer, Ok(id) if *id != NO_COMMIT));
+        let waits = after > before || names_a_commit;
+        let is_held = !waits || self.wait_for_a_replica(after);
         for (slot, answer) in answers {
             slot.fill(match answer {
                 Ok(_) if !is_held => Err(StoreError::NotReplicated),

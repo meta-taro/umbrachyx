@@ -144,7 +144,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
         time: u64,
         group: &mut Group,
     ) -> Result<Outcome, StoreError> {
-        if let Some(outcome) = self.sent_before(&request, group)? {
+        if let Some(outcome) = self.sent_before(&request, group) {
             return Ok(outcome);
         }
         let refusal = match &request {

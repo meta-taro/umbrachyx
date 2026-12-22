@@ -141,19 +141,11 @@ impl<S: Storage, C: Clock> Store<S, C> {
     /// another write. `None` for a request to take as new. Asked before
     /// anything else of the request, its precondition too: the first
     /// time it was sent may be what changed the key.
-    pub(super) fn sent_before(
-        &mut self,
-        request: &Request,
-        group: &Group,
-    ) -> Result<Option<Outcome>, StoreError> {
-        let Some(commit) = commit_of(request) else {
-            return Ok(None);
-        };
-        let Some(once) = &commit.once else {
-            return Ok(None);
-        };
+    pub(super) fn sent_before(&mut self, request: &Request, group: &Group) -> Option<Outcome> {
+        let commit = commit_of(request)?;
+        let once = commit.once.as_ref()?;
         if let Err(bad) = check(once) {
-            return Ok(Some(Outcome::Refused(bad)));
+            return Some(Outcome::Refused(bad));
         }
         let who = commit.provenance.who.as_str();
         let earlier = group
@@ -164,15 +156,18 @@ impl<S: Storage, C: Clock> Store<S, C> {
                 .find(who, once)
                 .map(|named| (Outcome::Already(named.id), named.asked))
         });
-        let Some((outcome, asked_before)) = earlier else {
-            return Ok(None);
-        };
+        let (outcome, asked_before) = earlier?;
         // The edits as the log would hold them: sealed, if values are.
-        let edits = self.seal(commit.edits.clone())?;
+        // A value that cannot be sealed refuses this request alone, not
+        // the others of its group.
+        let edits = match self.seal(commit.edits.clone()) {
+            Ok(edits) => edits,
+            Err(error) => return Some(Outcome::Refused(error)),
+        };
         if asked(&commit.branch, &commit.provenance.why, &edits) == asked_before {
-            return Ok(Some(outcome));
+            return Some(outcome);
         }
-        Ok(Some(Outcome::Refused(StoreError::OnceReused)))
+        Some(Outcome::Refused(StoreError::OnceReused))
     }
 }
 
