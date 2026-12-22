@@ -114,6 +114,7 @@ fn main() {
                 branch: "bench".to_owned(),
                 edits: vec![set(n * among / keys)],
                 provenance: by(),
+                once: None,
             })
             .collect();
         store.commit_all(requests).expect("fills");
@@ -137,6 +138,7 @@ fn main() {
                 branch: "bench".to_owned(),
                 edits: vec![next()],
                 provenance: by(),
+                once: None,
             })
             .collect();
         store.commit_all(requests).expect("commits");

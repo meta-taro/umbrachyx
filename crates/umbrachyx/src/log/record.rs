@@ -51,6 +51,10 @@ pub struct Commit {
     /// For a merge, the head of the branch merged in: the commit's second
     /// parent. The first is the branch's previous head.
     pub merged: Option<[u8; 32]>,
+    /// What the writer named this write by, so that the same write sent
+    /// again is not written twice: one writer's `once` names one write.
+    /// Not part of the commit's id. `None` in logs written before it.
+    pub once: Option<String>,
 }
 
 /// A subject erased: which one, which of its keys, who did it, why, who
@@ -189,9 +193,13 @@ pub struct Scan {
 }
 
 const LEN_PREFIX: usize = 4;
-/// Bumped whenever the payload layout changes. A frame with another version
-/// cannot be read and is reported as damage, never skipped.
-const FORMAT_VERSION: u8 = 3;
+/// Bumped whenever the payload layout changes. A frame with a version this
+/// build does not know cannot be read and is reported as damage, never
+/// skipped. Version 4 added `once` at the end of every commit; frames of
+/// version 3 are still read, their commits without one.
+const FORMAT_VERSION: u8 = 4;
+/// The version before commits carried `once`.
+const VERSION_WITHOUT_ONCE: u8 = 3;
 const KIND_COMMIT: u8 = 1;
 const KIND_BRANCH: u8 = 2;
 const KIND_GROUP: u8 = 3;
@@ -305,6 +313,7 @@ pub fn commit_len(
     why: &str,
     approved_by: Option<&str>,
     is_merge: bool,
+    once: Option<&str>,
     changes: &[Edit],
 ) -> usize {
     let field = |len: usize| LEN_PREFIX + len;
@@ -321,6 +330,7 @@ pub fn commit_len(
         + optional(is_merge.then_some(ID_LEN))
         + LEN_PREFIX
         + edits
+        + optional(once.map(str::len))
 }
 
 fn push_count(payload: &mut Vec<u8>, count: usize) -> Result<(), LogError> {
@@ -336,7 +346,9 @@ fn push_commit(payload: &mut Vec<u8>, record: &Commit) -> Result<(), LogError> {
     push_optional(payload, record.approved_by.as_deref().map(str::as_bytes));
     payload.extend_from_slice(&record.time.to_le_bytes());
     push_optional(payload, record.merged.as_ref().map(|id| &id[..]));
-    push_edits(payload, &record.changes)
+    push_edits(payload, &record.changes)?;
+    push_optional(payload, record.once.as_deref().map(str::as_bytes));
+    Ok(())
 }
 
 /// A count, then each edit: its key and what it holds, if anything.
@@ -548,16 +560,18 @@ fn read_u32(bytes: &[u8], at: usize) -> u32 {
 
 fn decode_payload(payload: &[u8]) -> Option<Record> {
     let mut cursor = Cursor { rest: payload };
-    if cursor.byte()? != FORMAT_VERSION {
-        return None;
-    }
+    let has_once = match cursor.byte()? {
+        FORMAT_VERSION => true,
+        VERSION_WITHOUT_ONCE => false,
+        _ => return None,
+    };
     let record = match cursor.byte()? {
-        KIND_COMMIT => Record::Commit(decode_commit(&mut cursor)?),
+        KIND_COMMIT => Record::Commit(decode_commit(&mut cursor, has_once)?),
         KIND_BRANCH => Record::Branch(Branch {
             name: cursor.text()?,
             from: cursor.text()?,
         }),
-        KIND_GROUP => Record::Group(decode_group(&mut cursor)?),
+        KIND_GROUP => Record::Group(decode_group(&mut cursor, has_once)?),
         KIND_ERASE => Record::Erase(decode_erase(&mut cursor)?),
         KIND_TABLE => Record::Table(decode_table(&mut cursor)?),
         KIND_REJECT => Record::Reject(Reject {
@@ -569,7 +583,7 @@ fn decode_payload(payload: &[u8]) -> Option<Record> {
         }),
         KIND_PUTS => Record::Puts(decode_edits(&mut cursor)?),
         KIND_BATCH => Record::Batch {
-            commits: decode_group(&mut cursor)?,
+            commits: decode_group(&mut cursor, has_once)?,
             puts: decode_edits(&mut cursor)?,
         },
         _ => return None,
@@ -617,12 +631,15 @@ fn decode_table(cursor: &mut Cursor<'_>) -> Option<Table> {
     })
 }
 
-fn decode_group(cursor: &mut Cursor<'_>) -> Option<Vec<Commit>> {
+fn decode_group(cursor: &mut Cursor<'_>, has_once: bool) -> Option<Vec<Commit>> {
     let count = read_u32(cursor.take(LEN_PREFIX)?, 0);
-    (0..count).map(|_| decode_commit(cursor)).collect()
+    (0..count)
+        .map(|_| decode_commit(cursor, has_once))
+        .collect()
 }
 
-fn decode_commit(cursor: &mut Cursor<'_>) -> Option<Commit> {
+/// A commit, followed by its `once` if the frame's version has one.
+fn decode_commit(cursor: &mut Cursor<'_>, has_once: bool) -> Option<Commit> {
     let branch = cursor.text()?;
     let who = cursor.text()?;
     let why = cursor.text()?;
@@ -636,6 +653,13 @@ fn decode_commit(cursor: &mut Cursor<'_>) -> Option<Commit> {
         Some(id) => Some(<[u8; 32]>::try_from(id).ok()?),
     };
     let changes = decode_edits(cursor)?;
+    let once = match has_once {
+        false => None,
+        true => match cursor.optional()? {
+            None => None,
+            Some(bytes) => Some(bytes_to_text(bytes)?),
+        },
+    };
     Some(Commit {
         branch,
         changes,
@@ -644,6 +668,7 @@ fn decode_commit(cursor: &mut Cursor<'_>) -> Option<Commit> {
         approved_by,
         time,
         merged,
+        once,
     })
 }
 
@@ -742,6 +767,7 @@ mod tests {
             approved_by: approved_by.map(str::to_owned),
             time: 1_800_000_000_000_000,
             merged: None,
+            once: None,
         }
     }
 
@@ -1092,6 +1118,7 @@ mod tests {
                     &c.why,
                     c.approved_by.as_deref(),
                     c.merged.is_some(),
+                    c.once.as_deref(),
                     &c.changes,
                 )
             })
@@ -1167,6 +1194,7 @@ mod tests {
         let plain = commit("a", None);
         let full = Commit {
             merged: Some([7; 32]),
+            once: Some("7d1e2f3a-0b4c".to_owned()),
             changes: vec![
                 Edit {
                     key: b"kept".to_vec(),
@@ -1186,6 +1214,7 @@ mod tests {
                 &c.why,
                 c.approved_by.as_deref(),
                 c.merged.is_some(),
+                c.once.as_deref(),
                 &c.changes,
             )
         };
@@ -1201,3 +1230,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "record_once_tests.rs"]
+mod once_tests;

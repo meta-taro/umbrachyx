@@ -53,6 +53,7 @@ mod id;
 mod inspect;
 mod latest;
 mod merge;
+mod once;
 mod plain;
 mod replica;
 mod replicas;
@@ -73,6 +74,7 @@ pub use approvals::{Approved, PendingChange};
 pub use committer::{Committer, HeldEarly, Pending, PendingPut, Reader, Writer};
 pub use inspect::{Inspect, Review, Walk};
 pub use merge::{Conflict, Merged, Reverted, ValueChange};
+pub use once::{MAX_ONCE_LEN, check as check_once};
 pub use view::View;
 
 /// How many cells wait beside a tree while a log is replayed: the store
@@ -129,6 +131,9 @@ pub struct CommitRequest {
     pub branch: String,
     pub edits: Vec<Edit>,
     pub provenance: Provenance,
+    /// What the writer names this write by, so that sending it again
+    /// writes nothing more (see `once`).
+    pub once: Option<String>,
 }
 
 /// What a writer says a key holds: its write is made only if the key
@@ -203,6 +208,11 @@ enum Outcome {
     Commit,
     Put,
     Refused(StoreError),
+    /// The writer sent this write before, and it is this commit.
+    Already(CommitId),
+    /// The writer sent this write before in the same group: it is the
+    /// group's commit at this place.
+    Repeat(usize),
 }
 
 /// What a put is answered with where a commit's id would go. It never
@@ -410,6 +420,12 @@ pub enum StoreError {
     /// The branch has no change waiting at this head; the second field
     /// says why.
     NotWaiting(CommitId, NotWaiting),
+    /// The writer named another write by the same `once` before. Nothing
+    /// was written.
+    OnceReused,
+    /// A `once` must be 1 to [`MAX_ONCE_LEN`] visible ASCII characters;
+    /// this says what is wrong with the one given.
+    BadOnce(&'static str),
 }
 
 /// Why a branch has no change waiting at a head.
@@ -536,6 +552,8 @@ impl fmt::Display for StoreError {
                 };
                 write!(f, "no change waiting at {}: {what}", short(head))
             }
+            Self::OnceReused => write!(f, "`once` was already used for a different write"),
+            Self::BadOnce(why) => write!(f, "`once` {why}; nothing was written"),
         }
     }
 }
@@ -589,6 +607,9 @@ pub struct Store<S: Storage, C: Clock> {
     /// applied; see `head`. None, unless whoever holds the store says
     /// otherwise.
     cells_wait: usize,
+    /// Each writer's `once`s and the commits they name, found again in
+    /// the log when it is opened.
+    onces: once::Onces,
 }
 
 impl<S: Storage, C: Clock> Store<S, C> {
@@ -702,6 +723,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
             unsynced: unsynced::Unsynced::default(),
             current_only,
             cells_wait: CELLS_WAIT_TO_OPEN,
+            onces: once::Onces::default(),
         };
         let mut replayed = Vec::new();
         for record in records {
@@ -824,13 +846,16 @@ impl<S: Storage, C: Clock> Store<S, C> {
             // What does not fit under the bound is written like any other.
             puts = self.hold(puts)?.unwrap_or_default();
         }
-        let mut ids = self.write_both(group.commits, puts)?.into_iter();
+        let ids = self.write_both(group.commits, puts)?;
+        let mut next = ids.iter();
         Ok(outcomes
             .into_iter()
             .map(|outcome| match outcome {
                 Outcome::Refused(error) => Err(error),
-                Outcome::Commit => Ok(ids.next().expect("one id per accepted commit")),
+                Outcome::Commit => Ok(*next.next().expect("one id per accepted commit")),
                 Outcome::Put => Ok(NO_COMMIT),
+                Outcome::Already(id) => Ok(id),
+                Outcome::Repeat(at) => Ok(ids[at]),
             })
             .collect())
     }
@@ -848,6 +873,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
             branch: branch.to_owned(),
             edits,
             provenance,
+            once: None,
         };
         let commit = new_commit(request, self.next_time(), merged);
         let ids = self.write(vec![commit])?;
@@ -1638,6 +1664,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
             .iter()
             .map(|(name, head)| (name.as_str(), head.commit));
         self.waiting.committed(&info, main_head, heads);
+        self.onces.note(commit, id);
         self.commits.insert(id, info);
         self.last_time = self.last_time.max(commit.time);
         Ok(id)
@@ -1780,6 +1807,7 @@ fn new_commit(request: CommitRequest, time: u64, merged: Option<CommitId>) -> Co
         approved_by: request.provenance.approved_by,
         time,
         merged,
+        once: request.once,
     }
 }
 
@@ -1939,6 +1967,7 @@ fn written_len(commit: &Commit) -> usize {
         &commit.why,
         commit.approved_by.as_deref(),
         commit.merged.is_some(),
+        commit.once.as_deref(),
         &commit.changes,
     )
 }

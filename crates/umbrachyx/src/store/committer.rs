@@ -752,6 +752,18 @@ impl Writer {
         self.queue(Request::If(expected, Box::new(request)), len)
     }
 
+    /// As [`Writer::send`] or [`Writer::send_if`], for a commit asked for
+    /// as a whole: one that names itself with a `once` is written once
+    /// however many times it is sent, and answered with the same commit
+    /// each time (see [`Store::commit_request`]).
+    pub fn send_request(&self, request: CommitRequest, expected: Option<Expected>) -> Pending {
+        let (request, len) = request_of(request);
+        match expected {
+            None => self.queue(request, len),
+            Some(expected) => self.queue(Request::If(expected, Box::new(request)), len),
+        }
+    }
+
     /// As [`Writer::put`], for puts made only if a key of a table that
     /// keeps no history holds what the writer expects, read as
     /// [`Writer::send_if`] reads it. They are answered once durable,
@@ -914,20 +926,27 @@ impl Writer {
 
 /// A commit as a request, and the bytes it adds to a group's payload.
 fn commit_request(branch: &str, edits: Vec<Edit>, provenance: Provenance) -> (Request, usize) {
-    let len = commit_len(
-        branch,
-        &provenance.who,
-        &provenance.why,
-        provenance.approved_by.as_deref(),
-        false,
-        &edits,
-    );
-    let request = Request::Commit(CommitRequest {
+    request_of(CommitRequest {
         branch: branch.to_owned(),
         edits,
         provenance,
-    });
-    (request, len)
+        once: None,
+    })
+}
+
+/// A commit asked for as a whole, and the bytes it adds to a group's
+/// payload.
+fn request_of(request: CommitRequest) -> (Request, usize) {
+    let len = commit_len(
+        &request.branch,
+        &request.provenance.who,
+        &request.provenance.why,
+        request.provenance.approved_by.as_deref(),
+        false,
+        request.once.as_deref(),
+        &request.edits,
+    );
+    (Request::Commit(request), len)
 }
 
 /// What [`Writer::hold_early`] did with the puts it kept.

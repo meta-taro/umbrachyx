@@ -162,6 +162,7 @@ mod tests {
                 approved_by: None,
                 time: u64::from(player),
                 merged: None,
+                once: None,
             });
             log.append(&record).expect("appends");
         }

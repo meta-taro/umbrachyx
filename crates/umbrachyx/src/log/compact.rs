@@ -191,6 +191,7 @@ mod tests {
             approved_by: None,
             time: 1,
             merged: None,
+            once: None,
         }
     }
 

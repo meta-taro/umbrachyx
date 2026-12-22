@@ -51,6 +51,7 @@ fn write(store: &mut FileStore, commits: usize) -> Vec<CommitId> {
                     why: String::new(),
                     approved_by: None,
                 },
+                once: None,
             })
             .collect();
         for answer in store.commit_all(requests).expect("writes") {

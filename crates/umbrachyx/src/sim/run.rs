@@ -21,6 +21,8 @@ use super::rng::Rng;
 use crate::log::{Branch, Commit, Edit, Engine, Log, LogError, Record, Storage, Table, record};
 
 const STEPS: usize = 64;
+/// The length of the `once` a random commit carries, as a UUID's text.
+const ONCE_LEN: usize = 36;
 /// What every log file starts with, in front of its records.
 const HEADER_LEN: usize = crate::log::HEADER_LEN;
 /// Bytes a reserving disk reads back in multiples of.
@@ -406,6 +408,7 @@ fn random_record(rng: &mut Rng) -> Record {
             id.copy_from_slice(&rng.bytes(32));
             id
         }),
+        once: rng.percent(30).then(|| rng.ascii(ONCE_LEN)),
     })
 }
 

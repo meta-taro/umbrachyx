@@ -116,6 +116,7 @@ fn time_log(writes: usize, path: &Path) -> Result<Vec<Duration>, Box<dyn std::er
             approved_by: None,
             time: n as u64,
             merged: None,
+            once: None,
         });
         let start = Instant::now();
         log.append(&record)?;

@@ -590,6 +590,7 @@ impl Run {
                     branch: MAIN_BRANCH.to_owned(),
                     edits: self.random_edits(HISTORY_TABLE),
                     provenance: provenance(0),
+                    once: None,
                 }),
                 1 => Request::Put(self.random_edits(EARLY_TABLE)),
                 _ => Request::Put(self.random_edits(PLAIN_TABLE)),
