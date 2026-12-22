@@ -1493,6 +1493,18 @@ checker to hold the shared secret that mints tokens.
     often from 128 clients. Waking only the threads with `SET`s out
     changed nothing measurable on its own; it is kept so that waking
     after every group does not wake a thread with nothing to send.
+  - **A group is not put in the tree while the next one is synced**
+    (tried, not taken). The thread that writes could answer group N
+    while another thread synced group N+1, falling back to the present
+    order whenever N+1 needs N's result to be decided (a conditional
+    write, a write with `once`, a `plain-async` put). On a 4-processor
+    x86 runner, old and new in turn, clients that wait for their answer
+    lost 4 to 11% and their median wait grew; writes sent 64 at a time
+    gained 1.2%. A waiting client is as fast as one write's path, which
+    the sync bounds; the overlap made N's answer also wait for N+1 to be
+    written and for a hand-off, and split the clients into smaller
+    groups with more syncs
+    ([`bench/results/2026-12-22-apply-beside-sync/`](../bench/results/2026-12-22-apply-beside-sync/)).
   - **It replaced a thread per connection**, which was the simplest
     design and added no dependency, and which was woken for every request
     and put back to sleep after it. In a two-processor Linux virtual
