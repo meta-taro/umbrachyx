@@ -9,6 +9,10 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// A sync handed to another thread: it makes durable every byte
+/// appended before it was made.
+pub type SyncElsewhere = Box<dyn FnOnce() -> io::Result<()> + Send>;
+
 pub trait Storage {
     /// Everything written so far, synced or not.
     fn read_all(&mut self) -> io::Result<Vec<u8>>;
@@ -16,6 +20,12 @@ pub trait Storage {
     fn append(&mut self, bytes: &[u8]) -> io::Result<()>;
     /// Make every appended byte durable before returning.
     fn sync(&mut self) -> io::Result<()>;
+    /// A sync of every byte appended so far that another thread can run
+    /// while this storage is used for other work, or `None` if it has
+    /// none: the caller then syncs with [`Storage::sync`].
+    fn sync_elsewhere(&self) -> Option<SyncElsewhere> {
+        None
+    }
     /// Cut the storage down to `len` bytes.
     fn truncate(&mut self, len: u64) -> io::Result<()>;
     /// The `len` bytes from `offset` on, which must all have been written.
@@ -301,6 +311,14 @@ impl Storage for FileStorage {
 
     fn sync(&mut self) -> io::Result<()> {
         self.file.sync_data()
+    }
+
+    /// A second handle on the same file: its sync makes the file's
+    /// bytes durable, whichever handle wrote them. Made for each sync,
+    /// so a log replaced since is never synced through the old file.
+    fn sync_elsewhere(&self) -> Option<SyncElsewhere> {
+        let file = self.file.try_clone().ok()?;
+        Some(Box::new(move || file.sync_data()))
     }
 
     /// Read through this handle: the file is locked, and on Windows no

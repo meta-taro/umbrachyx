@@ -24,7 +24,7 @@ pub use header::LogId;
 pub(crate) use header::is_start as is_start_of_a_log;
 pub use record::{Branch, Commit, Edit, Engine, Erase, MAX_PAYLOAD_LEN, Record, Reject, Table};
 pub(crate) use storage::sync_parent_dir;
-pub use storage::{FileStorage, Storage};
+pub use storage::{FileStorage, Storage, SyncElsewhere};
 
 #[derive(Debug)]
 pub enum LogError {
@@ -217,6 +217,13 @@ pub(crate) fn check_copy_at_once(bytes: &[u8]) -> Result<(LogId, u64, Chain), Lo
         header.first_record + scan.ends.len() as u64,
         chain,
     ))
+}
+
+/// A record written and not yet synced: see [`Log::write_unsynced`].
+#[must_use = "a record written unsynced is acknowledged only by Log::confirm"]
+#[derive(Debug)]
+pub struct Unsynced {
+    len: usize,
 }
 
 #[derive(Debug)]
@@ -453,7 +460,47 @@ impl<S: Storage> Log<S> {
         Ok(())
     }
 
-    fn write_durably(&mut self, frame: &[u8]) -> io::Result<()> {
+    /// Writes one record without syncing it, for a sync made elsewhere
+    /// meanwhile ([`Log::sync_elsewhere`]) or by [`Log::sync`]. The
+    /// record is not acknowledged, nor counted among the records, until
+    /// [`Log::confirm`] is told the sync succeeded; nothing else may be
+    /// appended before then.
+    pub fn write_unsynced(&mut self, record: &Record) -> Result<Unsynced, LogError> {
+        if self.is_poisoned {
+            return Err(LogError::Poisoned);
+        }
+        let frame = record::encode(record)?;
+        if let Err(error) = self.write_undurably(&frame) {
+            self.is_poisoned = true;
+            return Err(error.into());
+        }
+        Ok(Unsynced { len: frame.len() })
+    }
+
+    /// A sync another thread can run for the record written unsynced,
+    /// if the storage has one.
+    pub fn sync_elsewhere(&self) -> Option<SyncElsewhere> {
+        self.storage.sync_elsewhere()
+    }
+
+    /// Syncs the record written unsynced, on this thread.
+    pub fn sync(&mut self) -> io::Result<()> {
+        self.storage.sync()
+    }
+
+    /// Acknowledges the record written unsynced if `synced` says it is
+    /// durable; otherwise the log takes no more, as when an append fails.
+    pub fn confirm(&mut self, unsynced: Unsynced, synced: io::Result<()>) -> Result<(), LogError> {
+        if let Err(error) = synced {
+            self.is_poisoned = true;
+            return Err(error.into());
+        }
+        self.len += unsynced.len as u64;
+        self.ends.push(self.len);
+        Ok(())
+    }
+
+    fn write_undurably(&mut self, frame: &[u8]) -> io::Result<()> {
         // Never after a torn tail that was not cut.
         if let Some(has_torn_tail) = self.unsettled.take() {
             if has_torn_tail {
@@ -461,7 +508,11 @@ impl<S: Storage> Log<S> {
             }
             self.storage.sync()?;
         }
-        self.storage.append(frame)?;
+        self.storage.append(frame)
+    }
+
+    fn write_durably(&mut self, frame: &[u8]) -> io::Result<()> {
+        self.write_undurably(frame)?;
         self.storage.sync()
     }
 

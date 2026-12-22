@@ -50,6 +50,9 @@ use crate::log::record::{commit_len, edits_len};
 use crate::log::{Edit, LogError, Storage};
 
 mod copies;
+mod overlap;
+#[cfg(test)]
+mod overlap_tests;
 #[cfg(test)]
 mod tests;
 mod tree;
@@ -175,6 +178,10 @@ struct Core<S: Storage, C: Clock> {
     is_aside_open: AtomicBool,
     /// The thread that puts cells into the trees, if there is one.
     tree: OnceLock<TreeHand>,
+    /// The thread that syncs a group while the one before it is
+    /// applied, once there is a sync to hand it; `None` if there
+    /// cannot be one more thread.
+    sync_thread: OnceLock<Option<overlap::SyncThread>>,
 }
 
 impl<S: Storage, C: Clock> Core<S, C> {
@@ -259,6 +266,10 @@ impl<S: Storage, C: Clock> Core<S, C> {
     /// written is answered: whoever waits for a group need not wait for
     /// the groups queued behind it to reach the disk too.
     fn write_queue_then(&self, after_each: &mut dyn FnMut()) {
+        if self.may_overlap() {
+            self.write_queue_overlapping(after_each);
+            return;
+        }
         loop {
             let group = self.turns.next_group();
             if group.is_empty() {
@@ -689,6 +700,7 @@ where
                 aside: Mutex::new(None),
                 is_aside_open: AtomicBool::new(false),
                 tree: OnceLock::new(),
+                sync_thread: OnceLock::new(),
             }),
         }
         .with_a_thread_for_the_trees()

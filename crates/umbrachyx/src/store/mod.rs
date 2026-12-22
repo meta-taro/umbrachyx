@@ -63,6 +63,7 @@ mod tables;
 mod unsynced;
 mod view;
 mod waiting;
+mod written;
 
 use head::Head;
 pub use head::{Entered, Entering};
@@ -810,8 +811,28 @@ impl<S: Storage, C: Clock> Store<S, C> {
         requests: Vec<Request>,
         may_answer_early: bool,
     ) -> Result<Vec<Result<CommitId, StoreError>>, StoreError> {
+        match self.write_requests_unsynced(requests, may_answer_early)? {
+            written::Ahead::Answered(answers) => Ok(answers),
+            written::Ahead::Written(mut written) => {
+                let synced = self.log.sync();
+                self.confirm_written(&mut written, synced)?;
+                self.apply_written(written)
+            }
+        }
+    }
+
+    /// As [`Store::write_requests`], up to the record written and not
+    /// yet synced: see [`written`].
+    pub(crate) fn write_requests_unsynced(
+        &mut self,
+        requests: Vec<Request>,
+        may_answer_early: bool,
+    ) -> Result<written::Ahead, StoreError> {
         self.check_writes_for_itself()?;
         let time = self.next_time();
+        // Taken before the record is applied: the next group may be
+        // taken before then, and its time must not be earlier.
+        self.last_time = time;
         // Puts that are answered before they are on disk need their keys
         // no sooner than they are written: the keys are held with them.
         // Anything else in the group, and its keys are durable first.
@@ -846,18 +867,11 @@ impl<S: Storage, C: Clock> Store<S, C> {
             // What does not fit under the bound is written like any other.
             puts = self.hold(puts)?.unwrap_or_default();
         }
-        let ids = self.write_both(group.commits, puts)?;
-        let mut next = ids.iter();
-        Ok(outcomes
-            .into_iter()
-            .map(|outcome| match outcome {
-                Outcome::Refused(error) => Err(error),
-                Outcome::Commit => Ok(*next.next().expect("one id per accepted commit")),
-                Outcome::Put => Ok(NO_COMMIT),
-                Outcome::Already(id) => Ok(id),
-                Outcome::Repeat(at) => Ok(ids[at]),
-            })
-            .collect())
+        let Some((record, applied_before)) = self.frame_both(group.commits, puts)? else {
+            return Ok(written::Ahead::Answered(written::answers_of(outcomes, &[])));
+        };
+        self.write_unsynced(record, applied_before, outcomes)
+            .map(written::Ahead::Written)
     }
 
     fn commit_with(
@@ -1041,11 +1055,30 @@ impl<S: Storage, C: Clock> Store<S, C> {
     /// otherwise.
     fn write_both(
         &mut self,
+        commits: Vec<Commit>,
+        puts: Vec<Edit>,
+    ) -> Result<Vec<CommitId>, StoreError> {
+        let Some((record, applied_before)) = self.frame_both(commits, puts)? else {
+            return Ok(Vec::new());
+        };
+        if let Err(error) = self.log.append(&record) {
+            // The puts it carried were answered, and are now nowhere
+            // but in memory.
+            self.unsynced.is_lost |= applied_before > 0;
+            return Err(error.into());
+        }
+        self.apply_framed(&record, applied_before)
+    }
+
+    /// The record `write_both` writes, and how many of its puts were
+    /// applied already, or `None` if there is nothing to write.
+    fn frame_both(
+        &mut self,
         mut commits: Vec<Commit>,
         mut puts: Vec<Edit>,
-    ) -> Result<Vec<CommitId>, StoreError> {
+    ) -> Result<Option<(Record, usize)>, StoreError> {
         if commits.is_empty() && puts.is_empty() {
-            return Ok(Vec::new());
+            return Ok(None);
         }
         self.check_writes_for_itself()?;
         self.write_held_keys()?;
@@ -1066,13 +1099,16 @@ impl<S: Storage, C: Clock> Store<S, C> {
             (0, false) => Record::Puts(puts),
             (_, false) => Record::Batch { commits, puts },
         };
-        if let Err(error) = self.log.append(&record) {
-            // The puts it carried were answered, and are now nowhere
-            // but in memory.
-            self.unsynced.is_lost |= applied_before > 0;
-            return Err(error.into());
-        }
-        match &record {
+        Ok(Some((record, applied_before)))
+    }
+
+    /// Applies a record `frame_both` made, once the log holds it.
+    fn apply_framed(
+        &mut self,
+        record: &Record,
+        applied_before: usize,
+    ) -> Result<Vec<CommitId>, StoreError> {
+        match record {
             Record::Puts(puts) => {
                 self.apply_puts(&puts[applied_before..]);
                 Ok(Vec::new())
@@ -1082,7 +1118,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
                 self.apply_puts(&puts[applied_before..]);
                 ids
             }
-            _ => self.apply(&record),
+            _ => self.apply(record),
         }
     }
 
