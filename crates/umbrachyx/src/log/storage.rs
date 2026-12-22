@@ -474,6 +474,50 @@ mod tests {
         assert_eq!(plain.read_all().expect("reads"), b"first+second");
     }
 
+    /// A record whose last bytes are zeros, torn just before them in a
+    /// file reserved ahead: the reserve's zeros are those bytes, and the
+    /// log, reopened, appends after the record and not over its end.
+    #[test]
+    fn a_record_ending_in_zeros_the_reserve_holds_is_kept_whole() {
+        use crate::log::{Edit, Log, Record, record};
+
+        let path = TempPath::new("reserve-zeros");
+        let ends_in_zeros = Record::Puts(vec![Edit {
+            key: b"k".to_vec(),
+            value: Some(vec![7, 0, 0]),
+        }]);
+        let next = Record::Puts(vec![Edit {
+            key: b"n".to_vec(),
+            value: Some(vec![8]),
+        }]);
+        let (log, _) = Log::open(FileStorage::open_reserving(&path.0, RESERVE).expect("opens"))
+            .expect("opens the log");
+        drop(log);
+        let mut storage = FileStorage::open(&path.0).expect("opens");
+        let header = storage.read_all().expect("reads");
+        let frame = record::encode(&ends_in_zeros).expect("encodes");
+        assert_eq!(&frame[frame.len() - 2..], &[0, 0]);
+        // What a power cut leaves: the frame but its last two zeros, in
+        // front of the zeros reserved ahead.
+        let header = &header[..crate::log::HEADER_LEN];
+        let mut torn = [header, &frame[..frame.len() - 2]].concat();
+        torn.resize(RESERVE as usize, 0);
+        storage.truncate(0).expect("empties");
+        storage.append(&torn).expect("writes");
+        storage.sync().expect("syncs");
+        drop(storage);
+
+        let reserving = FileStorage::open_reserving(&path.0, RESERVE).expect("reopens");
+        let (mut log, records) = Log::open(reserving).expect("opens the log");
+        assert_eq!(records, vec![ends_in_zeros.clone()]);
+        log.append(&next).expect("appends");
+        drop(log);
+        let reserving = FileStorage::open_reserving(&path.0, RESERVE).expect("reopens");
+        let (_, records) = Log::open(reserving).expect("opens the log again");
+
+        assert_eq!(records, vec![ends_in_zeros, next]);
+    }
+
     #[test]
     fn appends_after_truncate_continue_from_the_cut() {
         let path = TempPath::new("truncate");

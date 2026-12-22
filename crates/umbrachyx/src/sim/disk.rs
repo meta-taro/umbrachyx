@@ -242,10 +242,15 @@ impl Storage for SimStorage {
         }
     }
 
-    /// Not durable until the next sync, like any other change.
+    /// Not durable until the next sync, like any other change. Cut past
+    /// its end, the disk grows by zeros, as a file does: a reserving disk
+    /// read them back already, and a log that found a record ending in
+    /// them goes on after them. `Vec::truncate` alone left the disk
+    /// shorter, and the next append went over the record's last bytes,
+    /// which a reserved file on a real disk holds.
     fn truncate(&mut self, len: u64) -> io::Result<()> {
         let len = usize::try_from(len).unwrap_or(usize::MAX);
-        self.current.truncate(len);
+        self.current.resize(len, 0);
         Ok(())
     }
 
@@ -391,5 +396,54 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(disk.pending_len(), 10);
         assert_eq!(disk.durable_len(), 0);
+    }
+
+    /// As a file does, cut to a length past its end: it is longer by
+    /// zeros, which a reserving disk already read back, and what comes
+    /// next goes after them.
+    #[test]
+    fn a_disk_cut_past_its_end_grows_by_zeros() {
+        for mut disk in [SimStorage::default(), SimStorage::reserving(1_024)] {
+            disk.append(&[1, 2, 3]).expect("appends");
+
+            disk.truncate(5).expect("cuts");
+            disk.append(&[9]).expect("appends");
+
+            let bytes = disk.read_all().expect("reads");
+            assert_eq!(&bytes[..6], &[1, 2, 3, 0, 0, 9]);
+        }
+    }
+
+    /// A record whose last bytes are zeros, torn by a power cut just
+    /// before them on a disk reserved ahead: the zeros the reserve holds
+    /// are those bytes, so the record is whole, and the log goes on
+    /// after it rather than over its end.
+    #[test]
+    fn a_record_ending_in_zeros_the_reserve_holds_is_not_written_over() {
+        use crate::log::{Edit, Log, Record};
+
+        let ends_in_zeros = Record::Puts(vec![Edit {
+            key: b"k".to_vec(),
+            value: Some(vec![7, 0, 0]),
+        }]);
+        let next = Record::Puts(vec![Edit {
+            key: b"n".to_vec(),
+            value: Some(vec![8]),
+        }]);
+        let (log, _) = Log::open(SimStorage::reserving(1_024)).expect("opens");
+        let mut disk = log.into_storage();
+        let frame = crate::log::record::encode(&ends_in_zeros).expect("encodes");
+        assert_eq!(&frame[frame.len() - 2..], &[0, 0]);
+        disk.append(&frame).expect("appends");
+        // Power is cut with all of the frame but its last two zeros on
+        // the disk.
+        let torn = disk.crash(frame.len() - 2);
+
+        let (mut log, records) = Log::open(torn).expect("opens");
+        assert_eq!(records, vec![ends_in_zeros.clone()]);
+        log.append(&next).expect("appends");
+        let (_, records) = Log::open(log.into_storage().process_crash()).expect("opens again");
+
+        assert_eq!(records, vec![ends_in_zeros, next]);
     }
 }
