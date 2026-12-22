@@ -2,6 +2,11 @@
 //! touches before reading or writing it. `commit` writes only to the
 //! token's branch, and `put` only to tables that keep no history.
 //!
+//! A commit may carry a `once` the agent chooses, a UUID say: sent again
+//! with the same `once`, after an answer that never came, it writes
+//! nothing more and is answered with the first commit (see
+//! `store::once`). Puts carry none.
+//!
 //! Keys must be text, since tokens name keys by text prefixes. Values are
 //! returned as text when they are UTF-8 and as `{"hex": ...}` otherwise. A
 //! value whose subject was erased is `null` with `"erased": true`. Erasing
@@ -14,10 +19,12 @@ use super::{Session, only_if};
 use crate::capability::{self, Denied, Operation};
 use crate::log::{Edit, Storage};
 use crate::report::{self, shown};
-use crate::store::{Clock, MAIN_BRANCH, Provenance, ValueChange, short};
+use crate::store::{
+    Clock, CommitRequest, MAIN_BRANCH, MAX_ONCE_LEN, Provenance, ValueChange, check_once, short,
+};
 
 /// The arguments `commit` takes. There is no branch among them.
-const COMMIT_ARGUMENTS: [&str; 4] = ["set", "remove", "why", only_if::ARGUMENT];
+const COMMIT_ARGUMENTS: [&str; 5] = ["set", "remove", "why", "once", only_if::ARGUMENT];
 const PUT_ARGUMENTS: [&str; 3] = ["set", "remove", only_if::ARGUMENT];
 
 type Outcome = Result<Value, String>;
@@ -112,6 +119,18 @@ pub(super) fn list() -> Value {
                     },
                     "remove": {"type": "array", "items": {"type": "string"}},
                     "why": {"type": "string", "description": "The reason, kept with the commit"},
+                    "once": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": MAX_ONCE_LEN,
+                        "description": "A name for this write that you choose, such as a UUID, \
+                                        made new for each write. If the call times out or the \
+                                        answer is lost, call again with the same once and the \
+                                        same arguments: the write is made once, and the answer \
+                                        names the first commit with already_written true. The \
+                                        same once with other arguments is refused. Visible ASCII, \
+                                        no spaces.",
+                    },
                     "only_if": only_if::schema(
                         "Commit only if this key still holds this value on the agent's branch \
                          (on main before the first commit), or, with absent, only if it holds \
@@ -396,13 +415,20 @@ fn commit<S: Storage, C: Clock>(session: &mut Session<S, C>, arguments: &Value) 
     }
     let edits = edits(arguments)?;
     let expected = only_if::parse(arguments)?;
+    let once = once(arguments)?;
     for edit in &edits {
         let key = std::str::from_utf8(&edit.key).expect("keys are read from JSON text");
         session
             .check(Operation::Write, &branch, key)
             .map_err(refused)?;
     }
-    let exists = session.store.branches().any(|name| name == branch);
+    // A write sent again is answered by the store with the commit it
+    // made the first time; nothing is to be made for it here, the branch
+    // least of all.
+    let earlier = once
+        .as_deref()
+        .and_then(|once| session.store.written_once(&session.holder.subject, once));
+    let exists = earlier.is_some() || session.store.branches().any(|name| name == branch);
     if let Some(expected) = &expected {
         // The branch holds nothing until it is made from main, so main
         // is what a first commit is compared with.
@@ -432,18 +458,37 @@ fn commit<S: Storage, C: Clock>(session: &mut Session<S, C>, arguments: &Value) 
             .create_branch(&branch, MAIN_BRANCH)
             .map_err(|e| e.to_string())?;
     }
-    let provenance = Provenance {
-        who: session.holder.subject.clone(),
-        why: why.to_owned(),
-        approved_by: None,
+    let request = CommitRequest {
+        branch: branch.clone(),
+        edits,
+        provenance: Provenance {
+            who: session.holder.subject.clone(),
+            why: why.to_owned(),
+            approved_by: None,
+        },
+        once: once.clone(),
     };
     let store = &mut session.store;
-    let id = match expected.clone() {
-        None => store.commit(&branch, edits, provenance),
-        Some(expected) => store.commit_if(&branch, edits, provenance, expected),
+    let id = store
+        .commit_request(request, expected.clone())
+        .map_err(|error| only_if::explained(store, Some(&branch), expected.as_ref(), &error))?;
+    let mut answer = json!({"branch": branch, "commit": short(&id)});
+    if once.is_some() {
+        answer["already_written"] = json!(earlier == Some(id));
     }
-    .map_err(|error| only_if::explained(store, Some(&branch), expected.as_ref(), &error))?;
-    Ok(json!({"branch": branch, "commit": short(&id)}))
+    Ok(answer)
+}
+
+/// The `once` a commit names itself by, if it gives one.
+fn once(arguments: &Value) -> Result<Option<String>, String> {
+    match arguments.get("once") {
+        None => Ok(None),
+        Some(Value::String(once)) => {
+            check_once(once).map_err(|error| error.to_string())?;
+            Ok(Some(once.clone()))
+        }
+        Some(_) => Err("once must be a string".to_owned()),
+    }
 }
 
 /// A write to tables that keep no history, straight to the store: the
