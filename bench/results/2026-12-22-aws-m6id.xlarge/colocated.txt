@@ -1,0 +1,30 @@
+# 1. the server alone, then next to the neighbours
+state,clients,test,rps,p50_latency_ms,p99_latency_ms
+alone,"1 client",SET,11136.99,0.087,0.119
+alone,"1 client",GET,56883.85,0.015,0.031
+alone,"50 clients",SET,95286.30,0.335,1.175
+alone,"50 clients",GET,119476.41,0.223,0.343
+crowded,"1 client",SET,1385.43,0.255,4.783
+crowded,"1 client",GET,6045.16,0.047,3.071
+crowded,"50 clients",SET,17001.10,1.991,8.231
+crowded,"50 clients",GET,26931.33,0.815,8.175
+ok: the server answered throughout
+
+# 2. killed mid-write next to the neighbours, 100 rounds
+test kill_the_server_during_writes has been running for over 60 seconds
+test kill_the_server_during_writes_answered_before_the_disk has been running for over 60 seconds
+100 rounds, 934816 acknowledged SETs kept, 109355 lost with the writes after them
+test kill_the_server_during_writes_answered_before_the_disk ... ok
+100 rounds, 709277 acknowledged SETs kept, 0 lost with the writes after them
+test kill_the_server_during_writes ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 1179.43s
+
+# 3. out of memory: the server may have 1024 MiB
+bench/colocated.sh: line 157: 54786 Aborted                 (core dumped) ( ulimit -v "$memory_limit_kib"; exec "$bin" serve "$branch" --port "$port" 2> "$dir/memory.stderr" )
+acknowledged before it stopped: 298112
+exit status: 134
+what it said:
+  memory allocation of 592 bytes failed
+  note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+acknowledged writes missing after it started again: 0
+ok: it said why it stopped, and every acknowledged write is there
