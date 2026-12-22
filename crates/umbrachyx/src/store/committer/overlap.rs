@@ -104,7 +104,7 @@ impl<S: Storage, C: Clock> Core<S, C> {
         let ahead = store.write_requests_unsynced(requests, true);
         let (written, sync) = match ahead {
             Ok(Ahead::Written(written)) => {
-                let sync = self.hand_over(store.sync_elsewhere());
+                let sync = self.hand_over(store.sync_elsewhere(), before.is_some());
                 (written, sync)
             }
             Ok(Ahead::Answered(answered)) => {
@@ -193,11 +193,18 @@ impl<S: Storage, C: Clock> Core<S, C> {
         }
     }
 
-    /// Starts `sync` on the thread kept for it, if there is one.
-    fn hand_over(&self, sync: Option<SyncElsewhere>) -> SyncBy {
+    /// Starts `sync` on the thread kept for it, if there is one and
+    /// there is a group to apply meanwhile. With none, waking another
+    /// thread would only add its wake-up to the sync: measured on a
+    /// 4-processor runner, writers that each wait for their answer
+    /// form one group at a time, and lost a tenth of their writes so.
+    fn hand_over(&self, sync: Option<SyncElsewhere>, has_work_beside: bool) -> SyncBy {
         let Some(sync) = sync else {
             return SyncBy::Store;
         };
+        if !has_work_beside {
+            return SyncBy::Here(sync);
+        }
         match self.sync_thread.get_or_init(SyncThread::spawn) {
             Some(thread) => {
                 thread.start(sync);
