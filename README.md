@@ -307,6 +307,15 @@ without one. Valkey keeps only the current value too.
 | Diff of 10 changes in two commits, vs Dolt | **2.4 µs** | | | Dolt: 306 µs (1,000,000 records) |
 | Loading 1,000,000 records, vs Dolt | **3.1 s** | | | Dolt: 7 s |
 
+On `develop`, not yet released, the same machine measured again on
+2026-12-22 at commit `518129e`
+([`bench/results/2026-12-22-aws-m6id.xlarge/`](bench/results/2026-12-22-aws-m6id.xlarge/)):
+durable writes from 64 clients 89,807 a second (91% of Valkey's
+98,184), from 256 clients 101,833 (87% of 116,414), from 8 clients
+49,751, and sent 64 at a time 298,329 (47% of 640,205). Two read rows
+went down: 50 clients sending 16 at a time 980,392 (Valkey 1,219,512),
+and `GET`s while 50 clients write 19,365 (Valkey 1,820).
+
 Where Umbrachyx is ahead, the design is why. Valkey answers on one
 thread, after the sync of the writes around it; Umbrachyx reads a
 published snapshot that a write replaces by swapping one pointer, on
