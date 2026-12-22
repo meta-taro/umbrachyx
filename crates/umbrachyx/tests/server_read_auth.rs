@@ -350,6 +350,36 @@ fn a_set_with_a_condition_needs_a_token_that_reads_the_key() {
     );
 }
 
+/// `ONCE` names a write and asks nothing of the key: a token that only
+/// writes may give it, sent again or not. With a condition beside it,
+/// the `SET` reads the key as any conditional `SET` does.
+#[test]
+fn a_set_with_once_alone_needs_only_a_token_that_writes() {
+    let dir = TempDir::new("once");
+    let root = KeyPair::new();
+    let mut served = start(&dir, |server| server.public_key(root.public()));
+    let client = &mut served.client;
+    client.auth(&text(&issue(
+        &root,
+        &[Operation::Write],
+        "player/7/",
+        SystemTime::now() + DAY,
+    )));
+
+    let first = client.ask(&["SET", "player/7/gems", "540", "ONCE", "refund-1"]);
+    let again = client.ask(&["SET", "player/7/gems", "540", "ONCE", "refund-1"]);
+    let conditional = client.refusal(&["SET", "player/7/gems", "541", "NX", "ONCE", "refund-2"]);
+
+    assert_eq!(first, Resp::Simple("OK".to_owned()));
+    assert_eq!(again, Resp::Simple("OK".to_owned()));
+    assert_eq!(
+        conditional,
+        "NOPERM the request is outside what the token allows"
+    );
+    client.auth(&agent(&root));
+    assert_eq!(client.text(&["GET", "player/7/gems"]), "540");
+}
+
 /// How the server's backup and its replicas are doing counts every record
 /// of the store, whoever wrote it.
 #[test]
