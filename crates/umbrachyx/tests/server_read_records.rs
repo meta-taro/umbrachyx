@@ -235,3 +235,41 @@ fn reads_with_nothing_written_reach_the_log_within_the_bound() {
     drop(client);
     drop(committer);
 }
+
+const ON_A_REPLICA: &str = "ERR this server follows another and cannot record reads made under a \
+                            token; read from the server it follows";
+
+/// A replica writes nothing of its own, so it cannot record a read: one
+/// made under a token is refused, in the same words for every command
+/// and key, until replicas can send their reads on. Reads without a
+/// token are answered as before.
+#[test]
+fn a_replica_refuses_reads_under_a_token_it_cannot_record() {
+    let dir = TempDir::new("replica");
+    let root = KeyPair::new();
+    let committer = Committer::start_following(seeded(&dir));
+    let server = Server::new(BRANCH, committer.writer(), committer.reader())
+        .expect("serves a branch")
+        .public_key(root.public());
+    let listener = TcpListener::bind("127.0.0.1:0").expect("binds");
+    let address = listener.local_addr().expect("has an address");
+    thread::spawn(move || server.serve(listener));
+    let stream = TcpStream::connect(address).expect("connects");
+    let reader = BufReader::new(stream.try_clone().expect("clones"));
+    let mut client = Client::new(stream, reader);
+
+    assert_eq!(client.text(&["GET", "player/7/gems"]), "530");
+    client.auth(&agent(&root));
+    for command in [
+        &["GET", "player/7/gems"][..],
+        &["TTL", "player/7/gems"],
+        &["SCAN", "0"],
+        &["UMBRA.HISTORY", BRANCH, "player/7/gems"],
+        &["UMBRA.CELLS", BRANCH],
+        &["GET", "player/7/x/gems"],
+    ] {
+        assert_eq!(client.refusal(command), ON_A_REPLICA, "{command:?}");
+    }
+    drop(client);
+    drop(committer);
+}

@@ -1827,8 +1827,7 @@ is.
   `SET` whose condition (`NX`, `XX`, `IFEQ`, `GET`) reads the key, `SCAN`,
   and `UMBRA.BRANCHES`, `UMBRA.TABLES`, `UMBRA.CELLS`, `UMBRA.HISTORY`,
   `UMBRA.LOG`, `UMBRA.DIFF`; over MCP, `get`, `history`, `diff`, and the
-  `only_if` of `commit` and `put`. `UMBRA.PENDING` and `UMBRA.DECISIONS`
-  are not recorded yet.
+  `only_if` of `commit` and `put`.
 - **A read is answered without waiting for its record.** The record is
   noted (copied into a buffer no sync holds) before the answer goes out,
   and written in the frame of the next record written for a commit or a
@@ -1846,8 +1845,15 @@ is.
   without reads is written byte for byte as before, so logs written
   before open as they did. A log that holds reads cannot be opened by an
   earlier version, which reports the frame as damage and refuses to open
-  rather than drop it; a replica must run this version before its
-  primary records reads.
+  rather than drop it: **upgrade replicas before their primary**, since
+  a primary's reads reach its replicas as any record does.
+- **A run of reads names its holder, branch and operation once.** Reads
+  come in runs from one connection, so a read names those three only
+  when they differ from the read before it in the same batch, and
+  otherwise holds a tag, its time, its key and its count: a `GET` of a
+  16-byte key is 30 bytes in the log where it was 66 when every read
+  named all three. Each batch starts a run, so a record's reads read on
+  their own.
 - **Asking who read what**: `UMBRA.READS KEY <key> | HOLDER <holder>
   [SINCE <time_us>] [AFTER <n>] [LIMIT <n>]` over Redis, the `reads`
   tool over MCP, the same answer: the reads oldest first, numbered in log
@@ -1866,8 +1872,12 @@ is.
   the export prints a `read` line for each. Erasing a subject leaves its
   key names in read records, as it leaves them in commits.
 - **Kept in memory, as commits are.** Every read the log holds is kept
-  encoded as the log holds it, about 70 bytes for a `GET` of a 16-byte
-  key by a holder with an 11-byte name, plus 8 for its place.
+  encoded as the log holds it, with 8 bytes for its place: a `GET` of a
+  17-byte key in a run of one holder's takes 39 bytes, **about 39 MB per
+  million recorded reads** (a test holds it under 40 bytes a read), plus
+  a key's length past that. It grows with every read and nothing bounds
+  it yet. **The next step is that bound**: keep only the newest reads in
+  memory and read older ones from the log when they are asked about.
 - **Measured** (2026-12-23, a laptop with an Apple M4, 10 cores, macOS
   26, the log on its internal SSD; `cargo run --release --example
   read_record_cost`, seven runs each of this build and the one before:
@@ -1909,12 +1919,14 @@ is.
   - **The keys a listing returned.** A page of a thousand cells would be
     a thousand records; the count, with what was asked, says how much
     was seen and lets a key's question find the listing.
-- **Not yet**: reads on a replica, which writes nothing of its own, are
-  not recorded, so a token's reads there leave no trace, and one that
-  holds current values only keeps none of its primary's either, and
-  answers `UMBRA.READS` with an empty page; a read record
-  repeats its holder, branch and operation, where a run of them could
-  name each once.
+- **A replica refuses reads under a token**, in fixed words: "this
+  server follows another and cannot record reads made under a token;
+  read from the server it follows". It writes nothing of its own, so it
+  could only answer them unrecorded. Reads without a token are answered
+  as before. This holds until replicas can send their reads on to the
+  primary. A replica that holds current values only keeps none of its
+  primary's reads, and answers `UMBRA.READS` with an empty page.
+- **Not recorded yet**: `UMBRA.PENDING` and `UMBRA.DECISIONS`.
 - **Stop if** recording costs a `GET` under a token more than a quarter,
   a write's median more than a tenth at 100,000 recorded reads a second,
   or a crash test finds a synced read missing; or if the reads kept in

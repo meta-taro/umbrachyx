@@ -16,7 +16,7 @@
 use std::time::Duration;
 
 use super::{Clock, Store, StoreError};
-use crate::log::reads::decode_one;
+use crate::log::reads::{decode_entry, entries};
 use crate::log::{MAX_PAYLOAD_LEN, Read, ReadBatch, Record, Storage};
 
 /// The longest a read's record is held before it is synced, when nothing
@@ -39,12 +39,17 @@ const _: () = assert!(MAX_PENDING_READS_LEN < MAX_PAYLOAD_LEN / 2);
 /// length of the reads.
 const WITH_READS_OVERHEAD: usize = 2 + 4 + 4;
 
-/// Every read the log holds, oldest first, as the log encodes them.
+/// Every read the log holds, oldest first, as the log encodes them: a
+/// read that shares its holder, branch and operation with the one before
+/// takes its time, its key and its count, and the run they share is
+/// found by the read that started it.
 #[derive(Debug, Default)]
 pub struct KeptReads {
     bytes: Vec<u8>,
     /// Where each read starts in `bytes`.
     starts: Vec<usize>,
+    /// The number of each read that starts a run, and where it is.
+    runs: Vec<(u64, usize)>,
 }
 
 impl KeptReads {
@@ -58,19 +63,34 @@ impl KeptReads {
         self.starts.is_empty()
     }
 
+    /// The bytes the reads take in memory, their places included.
+    pub fn memory(&self) -> usize {
+        self.bytes.len()
+            + self.starts.len() * std::mem::size_of::<usize>()
+            + self.runs.len() * std::mem::size_of::<(u64, usize)>()
+    }
+
     /// The read numbered `number`.
     pub fn get(&self, number: u64) -> Option<Read<'_>> {
         let start = *self.starts.get(usize::try_from(number).ok()?)?;
-        decode_one(&self.bytes[start..]).map(|(read, _)| read)
+        let run = self
+            .runs
+            .partition_point(|&(first, _)| first <= number)
+            .checked_sub(1)?;
+        let run = decode_entry(&self.bytes[self.runs[run].1..])?.run?;
+        decode_entry(&self.bytes[start..]).map(|entry| entry.read(run))
     }
 
     /// Keeps every read of `reads`, after the ones kept already.
     fn keep(&mut self, reads: &ReadBatch) {
-        let mut start = self.bytes.len();
+        let base = self.bytes.len();
         self.bytes.extend_from_slice(reads.bytes());
-        while let Some((_, len)) = decode_one(&self.bytes[start..]) {
-            self.starts.push(start);
-            start += len;
+        for (at, _, entry) in entries(reads.bytes()) {
+            let number = self.starts.len() as u64;
+            if entry.run.is_some() {
+                self.runs.push((number, base + at));
+            }
+            self.starts.push(base + at);
         }
     }
 }
@@ -80,25 +100,16 @@ impl<S: Storage, C: Clock> Store<S, C> {
     /// [`Store::sync_reads`]. Refused, and the read is not to be answered,
     /// if it cannot be: the log takes no more records, or holds as many
     /// reads ahead of it as it may. A store that holds current values
-    /// only writes nothing of its own, and records nothing.
+    /// only is a replica's, writes nothing of its own, and refuses.
     pub fn note_read(&mut self, read: &Read<'_>) -> Result<(), StoreError> {
         if self.current_only {
-            return Ok(());
+            return Err(StoreError::ReadOnReplica);
         }
-        if self.log.is_poisoned() {
+        if self.log.is_poisoned() || self.pending_reads.byte_len() >= MAX_PENDING_READS_LEN {
             return Err(StoreError::ReadNotRecorded);
         }
-        let mut one = ReadBatch::default();
-        one.push(read);
-        self.take_in_reads(&mut one)
-    }
-
-    /// Moves `reads` behind the ones held, if there is room for them.
-    pub(crate) fn take_in_reads(&mut self, reads: &mut ReadBatch) -> Result<(), StoreError> {
-        if self.pending_reads.byte_len() + reads.byte_len() > MAX_PENDING_READS_LEN {
-            return Err(StoreError::ReadNotRecorded);
-        }
-        self.pending_reads.append(reads);
+        // Into the reads held, so that a run of them names its holder once.
+        self.pending_reads.push(read);
         Ok(())
     }
 

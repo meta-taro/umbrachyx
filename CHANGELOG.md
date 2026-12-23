@@ -15,9 +15,17 @@
   the reads they hold. `UMBRA.READS KEY <key> | HOLDER <holder>` and the
   MCP `reads` tool say who read what, to a token that may approve every
   key and to no other. Compaction, replicas, backups and the export keep
-  them. The log format stays version 4, and older logs open as before;
-  a log holding reads cannot be opened by an earlier version.
-  `docs/agents.md`; `docs/decisions.md`, "Reads are recorded".
+  them. A run of reads names its holder, branch and operation once:
+  about 30 bytes a `GET` in the log and 39 in memory. A replica cannot
+  record reads, so it refuses those made under a token; reads without
+  one are answered there as before. `UMBRA.PENDING` and
+  `UMBRA.DECISIONS` are not recorded yet. A connection without `AUTH`
+  may ask `UMBRA.READS` where the server does not require
+  authentication, as it may read everything. The log format stays
+  version 4, and older logs open as before; **a log holding reads cannot
+  be opened by an earlier version, so upgrade replicas before their
+  primary.** `docs/agents.md`; `docs/decisions.md`, "Reads are
+  recorded".
 - **The same write sent twice counts once.** The MCP `commit` tool takes
   an optional `once`, and `SET` takes `ONCE id`: a name the writer
   chooses per write, such as a UUID. Sent again by the same writer, after

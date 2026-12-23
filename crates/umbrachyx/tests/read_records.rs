@@ -195,3 +195,51 @@ fn compaction_keeps_every_read() {
     let store = open(&dir.log());
     assert_eq!(kept(&store), ["player/1/gems", "player/2/gems"]);
 }
+
+#[test]
+fn runs_of_holders_come_back_whoever_read_and_wherever_a_write_cut_them() {
+    let dir = TempDir::new("runs");
+    let mut store = open(&dir.log());
+    let whos = [
+        "agent:support",
+        "agent:support",
+        "agent:billing",
+        "agent:support",
+    ];
+    for (n, who) in whos.iter().enumerate() {
+        let key = format!("player/{n}/gems");
+        store.note_read(&Read { who, ..read(&key) }).expect("noted");
+        if n == 1 {
+            store
+                .commit(MAIN_BRANCH, gems("10"), by("ops"))
+                .expect("commits");
+        }
+    }
+    store.sync_reads().expect("syncs");
+    drop(store);
+
+    let store = open(&dir.log());
+    let reads = store.reads();
+    let back: Vec<String> = (0..reads.len())
+        .map(|number| reads.get(number).expect("numbered").who.to_owned())
+        .collect();
+    assert_eq!(back, whos);
+}
+
+/// What `GET`s of 16-byte keys by one holder keep in memory, a read at a
+/// time: the decisions entry says it per million.
+#[test]
+fn a_get_by_the_same_holder_keeps_under_forty_bytes() {
+    let dir = TempDir::new("memory");
+    let mut store = open(&dir.log());
+    for n in 0..1_000 {
+        let key = format!("player/{n:05}/gems");
+        store.note_read(&read(&key)).expect("noted");
+    }
+    store.sync_reads().expect("syncs");
+
+    let per_read = store.reads().memory() / 1_000;
+
+    println!("{per_read} bytes a read");
+    assert!(per_read < 40, "{per_read} bytes a read");
+}

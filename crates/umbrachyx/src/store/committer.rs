@@ -471,7 +471,7 @@ impl<S: Storage, C: Clock> Core<S, C> {
     /// See [`Writer::note_read`].
     fn note_read(&self, read: &Read<'_>) -> Result<bool, StoreError> {
         if self.is_following {
-            return Ok(false);
+            return Err(StoreError::ReadOnReplica);
         }
         if self.refuses_reads.load(Ordering::Acquire) {
             return Err(StoreError::ReadNotRecorded);
@@ -987,8 +987,9 @@ impl Writer {
     ///
     /// Refused, and the read is not to be answered, if it could not be
     /// recorded: the log takes no more records, or holds as many reads
-    /// ahead of it as it may. A store that follows another writes
-    /// nothing of its own, and records nothing.
+    /// ahead of it as it may; or the store follows another, writes
+    /// nothing of its own, and so cannot record it
+    /// ([`StoreError::ReadOnReplica`]).
     pub fn note_read(&self, read: &Read<'_>) -> Result<bool, StoreError> {
         self.engine.note_read(read)
     }

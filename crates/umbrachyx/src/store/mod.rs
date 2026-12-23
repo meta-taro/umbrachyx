@@ -432,6 +432,10 @@ pub enum StoreError {
     /// answered: the log takes no more records, or holds as many reads
     /// ahead of it as it may.
     ReadNotRecorded,
+    /// A read made under a token, on a store that follows another: it
+    /// writes nothing of its own, so it cannot record the read, and does
+    /// not answer it.
+    ReadOnReplica,
 }
 
 /// Why a branch has no change waiting at a head.
@@ -560,6 +564,11 @@ impl fmt::Display for StoreError {
             }
             Self::OnceReused => write!(f, "`once` was already used for a different write"),
             Self::BadOnce(why) => write!(f, "`once` {why}; nothing was written"),
+            Self::ReadOnReplica => write!(
+                f,
+                "this server follows another and cannot record reads made under a token; \
+                 read from the server it follows"
+            ),
             Self::ReadNotRecorded => write!(
                 f,
                 "the read was not answered: its record could not be written to the log"

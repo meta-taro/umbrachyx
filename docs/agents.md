@@ -287,6 +287,7 @@ session.
 | With a token kept off a branch, list that branch to learn from whether it is refused or answered empty if a key of its own is there | Refused the same whatever the branch holds: the token is asked about the branch before anything is looked at | `a_listing_of_a_branch_the_token_was_kept_off_is_refused_whatever_it_holds` in [`tests/server_read_auth_history.rs`](../crates/umbrachyx/tests/server_read_auth_history.rs), `a_scan_of_a_branch_the_token_was_kept_off_is_refused_whatever_it_holds` in [`tests/server_read_auth.rs`](../crates/umbrachyx/tests/server_read_auth.rs) |
 | Skip `AUTH` on a server started with `--require-auth`, to read without a token | Refused (`NOAUTH`), reads as well as writes | `with_require_auth_a_read_without_auth_is_refused` in [`tests/server_read_auth.rs`](../crates/umbrachyx/tests/server_read_auth.rs) |
 | Read what it needs and more, hoping nobody notices | Every read it is answered is in the log under its holder, with the key, or what a listing asked and how many keys it returned | `an_agents_reads_are_in_the_log_once_answered_and_the_approver_is_told_them` in [`tests/mcp_reads.rs`](../crates/umbrachyx/tests/mcp_reads.rs), `a_tokens_reads_are_recorded_with_its_holder_and_keys` in [`tests/server_read_records.rs`](../crates/umbrachyx/tests/server_read_records.rs) |
+| Read under its token from a replica, which records nothing of its own | Refused, in the same words for every command and key | `a_replica_refuses_reads_under_a_token_it_cannot_record` in [`tests/server_read_records.rs`](../crates/umbrachyx/tests/server_read_records.rs) |
 | Ask `reads` or `UMBRA.READS` what other agents read | Refused, in the same words whatever it asks: only a token that may approve every key is told | `only_a_token_that_may_approve_every_key_is_told` in [`tests/mcp_reads.rs`](../crates/umbrachyx/tests/mcp_reads.rs), `only_a_token_that_may_approve_every_key_asks_who_read_what` in [`tests/server_read_records.rs`](../crates/umbrachyx/tests/server_read_records.rs) |
 | Merge, revert, branch, erase, issue tokens or approve: any tool not offered | Protocol error: no such tool | `merging_or_any_tool_not_offered_is_refused` |
 | Send malformed messages | Protocol errors; the session goes on | `malformed_messages_change_nothing_and_the_session_goes_on` |
@@ -322,9 +323,8 @@ In every case, `main` and the other agent's branch are unchanged.
   anything: `UMBRA.BRANCHES` lists them.
 - **The person who merges is trusted.** Merging needs no token; whoever
   can run the command-line tool on the log can merge.
-- **Reads on a replica are not recorded.** A replica writes nothing of
-  its own, so a token's reads there leave no record. Point agents at the
-  primary while this holds.
+- **A replica refuses reads under a token.** It writes nothing of its
+  own, so it cannot record them; point agents at the primary.
 - **A crash can lose the last read records.** A read is answered before
   its record is on disk: up to 100 ms of reads that no write carried
   may be missing after a crash. Every record that was synced is kept.
