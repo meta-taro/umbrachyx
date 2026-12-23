@@ -6,9 +6,14 @@
 //! The data is synthetic: player gems and support agents.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
 
-use umbrachyx::log::{self, Edit, FileStorage, Read};
-use umbrachyx::store::{Committer, MAIN_BRANCH, Provenance, Store, SystemClock};
+use umbrachyx::log::{self, Edit, Engine, FileStorage, Read};
+use umbrachyx::store::{
+    Committer, MAIN_BRANCH, MAX_PENDING_READS_LEN, MAX_READ_LEN, Provenance, Store, SystemClock,
+};
 
 type FileStore = Store<FileStorage, SystemClock>;
 
@@ -45,9 +50,11 @@ fn read(key: &str) -> Read<'_> {
         who: "agent:support",
         time: 1_800_000_000_000_000,
         at: "agent/support",
+        to: None,
         operation: "GET",
         key: key.as_bytes(),
         listed: None,
+        refused: false,
     }
 }
 
@@ -268,4 +275,106 @@ fn a_get_by_the_same_holder_keeps_under_forty_bytes() {
 
     println!("{per_read} bytes a read");
     assert!(per_read < 40, "{per_read} bytes a read");
+}
+
+const TOO_LARGE: &str = "the read was not answered: its record would be more than 65536 bytes";
+
+#[test]
+fn a_read_whose_record_would_be_too_long_is_refused_in_fixed_words() {
+    let dir = TempDir::new("too-long");
+    let mut store = open(&dir.log());
+    let long = "k".repeat(MAX_READ_LEN);
+    let committer_dir = TempDir::new("too-long-committer");
+    let committer = Committer::start(open(&committer_dir.log()));
+
+    let refused = store.note_read(&read(&long)).expect_err("refused");
+    let by_committer = committer
+        .writer()
+        .note_read(&read(&long))
+        .expect_err("refused");
+
+    assert_eq!(refused.to_string(), TOO_LARGE);
+    assert_eq!(by_committer.to_string(), TOO_LARGE);
+    assert!(!store.has_pending_reads());
+    store
+        .note_read(&read("player/1/gems"))
+        .expect("a short one is noted");
+}
+
+/// A committer whose groups are puts answered before they are on disk
+/// writes no record, and leaves the reads it handed the store waiting
+/// there: whoever keeps their time is told, and what waits there counts
+/// toward what may wait.
+fn early(committer: &Committer<FileStorage, SystemClock>, value: &str) {
+    committer
+        .writer()
+        .put(vec![Edit {
+            key: b"cache/1".to_vec(),
+            value: Some(value.as_bytes().to_vec()),
+        }])
+        .wait()
+        .expect("answered early");
+}
+
+fn with_an_early_table(dir: &TempDir) -> Committer<FileStorage, SystemClock> {
+    let mut store = open(&dir.log());
+    store
+        .declare_table(b"cache", Engine::PlainAsync, by("ops"))
+        .expect("declares");
+    Committer::start(store)
+}
+
+#[test]
+fn reads_left_waiting_in_the_store_by_any_thread_are_told() {
+    let dir = TempDir::new("told");
+    let committer = with_an_early_table(&dir);
+    let told = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&told);
+    committer.writer().when_reads_wait(move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+    });
+
+    committer
+        .writer()
+        .note_read(&read("player/1/gems"))
+        .expect("noted");
+    let writer = committer.writer();
+    thread::spawn(move || {
+        writer
+            .put(vec![Edit {
+                key: b"cache/1".to_vec(),
+                value: Some(b"x".to_vec()),
+            }])
+            .wait()
+            .expect("answered early");
+    })
+    .join()
+    .expect("puts");
+
+    assert_eq!(told.load(Ordering::SeqCst), 1);
+    assert!(committer.writer().has_pending_reads());
+    assert!(committer.writer().oldest_pending_read().is_some());
+    drop(committer.stop());
+}
+
+#[test]
+fn reads_waiting_in_the_store_count_toward_what_may_wait() {
+    let dir = TempDir::new("counted");
+    let committer = with_an_early_table(&dir);
+    let writer = committer.writer();
+    let key = "k".repeat(MAX_READ_LEN - 200);
+    let most = MAX_PENDING_READS_LEN / key.len() + 2;
+
+    let refused = (0..most).find(|n| {
+        let noted = writer.note_read(&read(&key));
+        early(&committer, &n.to_string());
+        noted.is_err()
+    });
+
+    assert!(
+        refused.is_some(),
+        "{most} reads of {} bytes were noted",
+        key.len()
+    );
+    drop(committer.stop());
 }

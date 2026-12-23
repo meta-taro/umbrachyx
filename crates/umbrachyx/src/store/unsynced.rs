@@ -158,6 +158,9 @@ impl<S: Storage, C: Clock> Store<S, C> {
         };
         if let Err(error) = self.log.append(&record) {
             self.unsynced.is_lost = true;
+            if let Some(reads) = record.reads() {
+                self.put_back_reads(reads.clone());
+            }
             return Err(error.into());
         }
         self.keep_reads_of(&record);

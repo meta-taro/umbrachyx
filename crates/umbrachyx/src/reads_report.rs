@@ -137,9 +137,11 @@ fn row(number: u64, read: &Read<'_>) -> Value {
         "who": read.who,
         "time_us": read.time,
         "at": read.at,
+        "to": read.to,
         "operation": read.operation,
         "key": shown(Some(read.key)),
         "listed": read.listed,
+        "refused": read.refused,
     })
 }
 
@@ -171,9 +173,11 @@ mod tests {
             who: "agent:support",
             time: 1,
             at: "main",
+            to: None,
             operation,
             key,
             listed: Some(3),
+            refused: false,
         }
     }
 

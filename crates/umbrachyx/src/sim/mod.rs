@@ -6,7 +6,7 @@
 //! kept, and the network between a replica and its primary.
 
 mod backup_run;
-mod disk;
+pub(crate) mod disk;
 mod key_disk;
 mod keys_run;
 mod net;

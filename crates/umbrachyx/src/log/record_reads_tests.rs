@@ -11,9 +11,11 @@ fn reads(keys: &[&'static str]) -> ReadBatch {
             who: "agent:support",
             time: 1_800_000_000_000_000,
             at: "agent/support",
+            to: None,
             operation: "GET",
             key: key.as_bytes(),
             listed: None,
+            refused: false,
         });
     }
     batch
@@ -84,4 +86,53 @@ fn reads_are_not_read_from_a_frame_of_the_version_before_once() {
     payload[0] = VERSION_WITHOUT_ONCE;
 
     assert_eq!(decode_payload(&payload), None);
+}
+
+/// A frame of reads with a record whose own kind is reads with a record,
+/// nested as deep as a frame's bytes allow: refused at the first, never
+/// followed down.
+#[test]
+fn reads_with_reads_with_a_record_are_refused_before_they_are_followed() {
+    let reads = reads(&["a"]);
+    // Each layer is the same bytes in front of the one inside it.
+    let mut layer = vec![FORMAT_VERSION, KIND_WITH_READS];
+    layer.extend_from_slice(&1u32.to_le_bytes());
+    push_field(&mut layer, reads.bytes());
+    let mut payload = layer.repeat(200_000);
+    payload.extend_from_slice(&encode_payload(&puts()).expect("encodes"));
+
+    assert_eq!(decode_payload(&payload), None);
+}
+
+#[test]
+fn a_read_keeps_a_diffs_second_revision_and_whether_it_was_refused() {
+    let mut batch = ReadBatch::default();
+    let diff = Read {
+        who: "agent:support",
+        time: 1,
+        at: "main..x",
+        to: Some("agent/support"),
+        operation: "UMBRA.DIFF",
+        key: b"",
+        listed: Some(3),
+        refused: false,
+    };
+    let refused = Read {
+        to: None,
+        refused: true,
+        listed: None,
+        key: b"player/8/gems",
+        operation: "GET",
+        ..diff
+    };
+    batch.push(&diff);
+    batch.push(&refused);
+
+    let record = Record::Reads(batch);
+    let back = scan(&encode(&record).expect("encodes")).expect("scans");
+
+    let Some(Record::Reads(back)) = back.records.first() else {
+        panic!("reads");
+    };
+    assert_eq!(back.iter().collect::<Vec<_>>(), [diff, refused]);
 }

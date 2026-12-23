@@ -302,6 +302,10 @@ impl Server {
         assert!(!loops.is_empty(), "no serving thread could start");
         let wakers = loops.iter().map(event::Handle::waker).collect();
         let queued = Arc::clone(&self.queued);
+        // Reads a group left waiting in the store, on any thread, are the
+        // writing thread's to sync in time.
+        let told = Arc::clone(&self.queued);
+        self.writer.when_reads_wait(move || told.tell());
         event::spawn_writer(self.writer.clone(), queued, wakers, self.sync_every)
             .expect("the thread that writes commits starts");
         let mut next = 0;

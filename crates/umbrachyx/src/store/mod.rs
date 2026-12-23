@@ -76,7 +76,7 @@ pub use committer::{Committer, HeldEarly, Pending, PendingPut, Reader, Writer};
 pub use inspect::{Inspect, Review, Walk};
 pub use merge::{Conflict, Merged, Reverted, ValueChange};
 pub use once::{MAX_ONCE_LEN, check as check_once};
-pub use reads::{KeptReads, MAX_PENDING_READS_LEN, READS_SYNC_WITHIN};
+pub use reads::{KeptReads, MAX_PENDING_READS_LEN, MAX_READ_LEN, READS_SYNC_WITHIN};
 pub use view::View;
 
 /// How many cells wait beside a tree while a log is replayed: the store
@@ -436,6 +436,9 @@ pub enum StoreError {
     /// writes nothing of its own, so it cannot record the read, and does
     /// not answer it.
     ReadOnReplica,
+    /// A read whose record would be longer than
+    /// [`MAX_READ_LEN`](reads::MAX_READ_LEN) bytes: refused unanswered.
+    ReadTooLarge,
 }
 
 /// Why a branch has no change waiting at a head.
@@ -564,6 +567,11 @@ impl fmt::Display for StoreError {
             }
             Self::OnceReused => write!(f, "`once` was already used for a different write"),
             Self::BadOnce(why) => write!(f, "`once` {why}; nothing was written"),
+            Self::ReadTooLarge => write!(
+                f,
+                "the read was not answered: its record would be more than {} bytes",
+                reads::MAX_READ_LEN
+            ),
             Self::ReadOnReplica => write!(
                 f,
                 "this server follows another and cannot record reads made under a token; \
@@ -1094,18 +1102,22 @@ impl<S: Storage, C: Clock> Store<S, C> {
             (_, false) => Record::Batch { commits, puts },
         };
         // The reads answered before it go in its frame.
-        let carried = self.with_pending_reads(record, len).and_then(|record| {
-            match self.log.append(&record) {
+        let carried = match self.with_pending_reads(record, len) {
+            Ok(record) => match self.log.append(&record) {
                 Ok(()) => Ok(record),
-                Err(error) => Err(error.into()),
-            }
-        });
+                Err(error) => Err((error.into(), Some(record_for_reads(&record)))),
+            },
+            Err(error) => Err((error, None)),
+        };
         let record = match carried {
             Ok(record) => record,
-            Err(error) => {
+            Err((error, reads)) => {
                 // The puts it carried were answered, and are now nowhere
-                // but in memory.
+                // but in memory; its reads are held again.
                 self.unsynced.is_lost |= applied_before > 0;
+                if let Some(reads) = reads {
+                    self.put_back_reads(reads);
+                }
                 return Err(error);
             }
         };
@@ -2083,6 +2095,11 @@ fn keys_lacked(
         }
     }
     Ok(missing)
+}
+
+/// The reads a record carries, to hold again if the log refused it.
+fn record_for_reads(record: &Record) -> crate::log::ReadBatch {
+    record.reads().cloned().unwrap_or_default()
 }
 
 #[cfg(test)]

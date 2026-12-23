@@ -1838,8 +1838,15 @@ is.
   MCP session syncs them after each reply is sent. **A crash can lose
   the reads of the last 100 ms that no write carried, and nothing else**:
   never a write, and never a read whose record was synced. A read whose
-  record cannot be kept, because the log takes no more records or 16 MiB
-  of reads wait for it, is refused instead of answered unrecorded.
+  record cannot be kept is refused instead of answered unrecorded: the
+  log takes no more records; 16 MiB of reads wait for it, beside the
+  store and in it counted together; or its own record would pass
+  `MAX_READ_LEN`, 64 KiB ("the read was not answered: its record would
+  be more than 65536 bytes"), which a key or a name that long would.
+  A record the log refuses leaves the reads it carried held again, as
+  answered and not on disk. When a group written on any thread leaves
+  reads waiting in the store, because it wrote no record, the thread
+  that keeps their time is told, so the 100 ms holds whoever wrote.
 - **A new kind of record, the format version unchanged.** Reads alone
   are kind 9; reads with the record written with them, kind 10, the
   reads first. No layout of a record that existed changes, and a log
@@ -1854,7 +1861,11 @@ is.
   otherwise holds a tag, its time, its key and its count: a `GET` of a
   16-byte key is 30 bytes in the log where it was 66 when every read
   named all three. Each batch starts a run, so a record's reads read on
-  their own.
+  their own. A run also names, for a diff, its second revision apart
+  from its first, so a branch whose name holds `..` reads the same; a
+  read the token refused is marked so. A record of reads with a record
+  whose own kind is reads with a record is refused as damage before it
+  is followed, so a frame of them nested deep cannot take the stack.
 - **Asking who read what**: `UMBRA.READS KEY <key> | HOLDER <holder>
   [SINCE <time_us>] [AFTER <n>] [LIMIT <n>]` over Redis, the `reads`
   tool over MCP, the same answer: the reads oldest first, numbered in log

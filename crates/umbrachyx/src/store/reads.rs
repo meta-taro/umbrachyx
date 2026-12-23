@@ -34,6 +34,12 @@ pub const READS_SYNC_WITHIN: Duration = Duration::from_millis(100);
 pub const MAX_PENDING_READS_LEN: usize = 16 * 1024 * 1024;
 const _: () = assert!(MAX_PENDING_READS_LEN < MAX_PAYLOAD_LEN / 2);
 
+/// The longest one read's record may be, its holder, branch and key
+/// counted. A key or a name longer than that is refused unanswered: the
+/// MCP session takes messages of up to a megabyte, and a read must never
+/// fill what the log is allowed to hold ahead of it.
+pub const MAX_READ_LEN: usize = 64 * 1024;
+
 /// What a record of reads adds to the record it is written with, beyond
 /// the reads themselves: the version, the kind, the count and the
 /// length of the reads.
@@ -104,6 +110,9 @@ impl<S: Storage, C: Clock> Store<S, C> {
     pub fn note_read(&mut self, read: &Read<'_>) -> Result<(), StoreError> {
         if self.current_only {
             return Err(StoreError::ReadOnReplica);
+        }
+        if ReadBatch::longest_len(read) > MAX_READ_LEN {
+            return Err(StoreError::ReadTooLarge);
         }
         if self.log.is_poisoned() || self.pending_reads.byte_len() >= MAX_PENDING_READS_LEN {
             return Err(StoreError::ReadNotRecorded);
@@ -179,8 +188,76 @@ impl<S: Storage, C: Clock> Store<S, C> {
 
     fn write_reads_alone(&mut self) -> Result<(), StoreError> {
         let record = Record::Reads(std::mem::take(&mut self.pending_reads));
-        self.log.append(&record).map_err(StoreError::from)?;
+        if let Err(error) = self.log.append(&record) {
+            if let Record::Reads(reads) = record {
+                self.put_back_reads(reads);
+            }
+            return Err(error.into());
+        }
         self.keep_reads_of(&record);
         Ok(())
+    }
+
+    /// Holds again, ahead of any noted since, the reads of a record the
+    /// log refused: they were answered, and are still not on disk.
+    pub(super) fn put_back_reads(&mut self, mut reads: ReadBatch) {
+        reads.append(&mut self.pending_reads);
+        self.pending_reads = reads;
+    }
+
+    /// How many bytes of reads the store holds for the log.
+    pub(crate) fn pending_reads_len(&self) -> usize {
+        self.pending_reads.byte_len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::log::Read;
+    use crate::sim::SimStorage;
+    use crate::sim::disk::SyncFault;
+    use crate::store::{MAIN_BRANCH, Provenance, Store, StoreError, SystemClock};
+
+    fn read(key: &str) -> Read<'_> {
+        Read {
+            who: "agent:support",
+            time: 1,
+            at: MAIN_BRANCH,
+            to: None,
+            operation: "GET",
+            key: key.as_bytes(),
+            listed: None,
+            refused: false,
+        }
+    }
+
+    /// A record the log refused leaves its reads held, as answered and
+    /// not on disk, whether they were alone or with a write.
+    #[test]
+    fn reads_a_refused_record_carried_are_held_again() {
+        for with_a_write in [false, true] {
+            let mut store = Store::open(SimStorage::default(), SystemClock).expect("opens");
+            store.note_read(&read("player/1/gems")).expect("noted");
+            store.storage_mut().fault_next_sync(SyncFault::DropPending);
+
+            let written = if with_a_write {
+                let edit = crate::log::Edit {
+                    key: b"player/1/gems".to_vec(),
+                    value: Some(b"1".to_vec()),
+                };
+                let by = Provenance {
+                    who: "ops".to_owned(),
+                    why: "test".to_owned(),
+                    approved_by: None,
+                };
+                store.commit(MAIN_BRANCH, vec![edit], by).map(drop)
+            } else {
+                store.sync_reads()
+            };
+
+            assert!(matches!(written, Err(StoreError::Log(_))), "{written:?}");
+            assert!(store.has_pending_reads(), "with a write: {with_a_write}");
+            assert!(store.reads().is_empty());
+        }
     }
 }

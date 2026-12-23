@@ -401,9 +401,11 @@ fn random_reads(rng: &mut Rng) -> ReadBatch {
             who: &who,
             time: rng.next_u64(),
             at: &at,
+            to: None,
             operation: if listed.is_some() { "SCAN" } else { "GET" },
             key: &key,
             listed,
+            refused: false,
         });
     }
     reads

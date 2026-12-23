@@ -140,9 +140,11 @@ impl<S: Storage, C: Clock> Session<S, C> {
             who: &self.holder.subject,
             time: SystemClock.now_micros(),
             at,
+            to: None,
             operation,
             key,
             listed: listed.map(|listed| u32::try_from(listed).unwrap_or(u32::MAX)),
+            refused: false,
         };
         self.store
             .note_read(&read)

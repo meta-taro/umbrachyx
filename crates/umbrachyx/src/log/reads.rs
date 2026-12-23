@@ -11,10 +11,11 @@
 //! Reads come in runs from one holder, on one branch, with one
 //! operation, so each read names those only when they differ from the
 //! read before it in the same batch. One read is `tag: u8`, then, if the
-//! tag is [`NEW_RUN`], `who | at | operation`, then `time: u64 LE | key |
-//! listed`; each text or key a field (`len: u32 LE | bytes`) and `listed`
-//! an optional `u32 LE`, as other records write their optional fields. A
-//! batch starts with a new run, so a record's reads read on their own.
+//! tag is [`NEW_RUN`], `who | at | to | operation`, then `time: u64 LE |
+//! key | flags: u8 | listed`; each text or key a field (`len: u32 LE |
+//! bytes`), `to` an optional field as other records write theirs, and
+//! `listed` a `u32 LE` there only when the flags say a listing. A batch
+//! starts with a new run, so a record's reads read on their own.
 
 use super::record::{ABSENT, Cursor, PRESENT, push_field};
 
@@ -22,6 +23,10 @@ use super::record::{ABSENT, Cursor, PRESENT, push_field};
 pub const NEW_RUN: u8 = 1;
 /// The tag of a read that shares them with the read before it.
 pub const SAME_RUN: u8 = 0;
+/// A listing: how many it returned follows.
+const LISTED: u8 = 1;
+/// The token refused the read, and nothing was read.
+const REFUSED: u8 = 2;
 
 /// One read, its text and key borrowed from where it is kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,8 +35,10 @@ pub struct Read<'a> {
     pub who: &'a str,
     /// Microseconds since the Unix epoch.
     pub time: u64,
-    /// The branch read, or the revisions a diff compared.
+    /// The branch read, or the first of the revisions a diff compared.
     pub at: &'a str,
+    /// The second revision a diff compared.
+    pub to: Option<&'a str>,
     /// The command or tool, such as `GET` or `history`.
     pub operation: &'a str,
     /// The key read, or what a listing asked for: a prefix, a pattern or
@@ -40,6 +47,9 @@ pub struct Read<'a> {
     pub key: &'a [u8],
     /// For a listing, how many keys or entries it returned.
     pub listed: Option<u32>,
+    /// The token refused it: nothing was read, and the key is what was
+    /// asked for.
+    pub refused: bool,
 }
 
 /// What a run of reads shares: who, where and how.
@@ -47,6 +57,7 @@ pub struct Read<'a> {
 pub struct Run<'a> {
     pub who: &'a str,
     pub at: &'a str,
+    pub to: Option<&'a str>,
     pub operation: &'a str,
 }
 
@@ -58,6 +69,7 @@ pub struct Entry<'a> {
     pub time: u64,
     pub key: &'a [u8],
     pub listed: Option<u32>,
+    pub refused: bool,
     /// How many bytes it takes.
     pub len: usize,
 }
@@ -70,9 +82,11 @@ impl<'a> Entry<'a> {
             who: run.who,
             time: self.time,
             at: run.at,
+            to: run.to,
             operation: run.operation,
             key: self.key,
             listed: self.listed,
+            refused: self.refused,
         }
     }
 }
@@ -93,6 +107,7 @@ impl ReadBatch {
         let run = Run {
             who: read.who,
             at: read.at,
+            to: read.to,
             operation: read.operation,
         };
         let is_same = self
@@ -106,16 +121,22 @@ impl ReadBatch {
             self.bytes.push(NEW_RUN);
             push_field(&mut self.bytes, run.who.as_bytes());
             push_field(&mut self.bytes, run.at.as_bytes());
+            match run.to {
+                None => self.bytes.push(ABSENT),
+                Some(to) => {
+                    self.bytes.push(PRESENT);
+                    push_field(&mut self.bytes, to.as_bytes());
+                }
+            }
             push_field(&mut self.bytes, run.operation.as_bytes());
         }
         self.bytes.extend_from_slice(&read.time.to_le_bytes());
         push_field(&mut self.bytes, read.key);
-        match read.listed {
-            None => self.bytes.push(ABSENT),
-            Some(listed) => {
-                self.bytes.push(PRESENT);
-                self.bytes.extend_from_slice(&listed.to_le_bytes());
-            }
+        let flags =
+            if read.listed.is_some() { LISTED } else { 0 } | if read.refused { REFUSED } else { 0 };
+        self.bytes.push(flags);
+        if let Some(listed) = read.listed {
+            self.bytes.extend_from_slice(&listed.to_le_bytes());
         }
         self.count = self.count.saturating_add(1);
     }
@@ -131,6 +152,25 @@ impl ReadBatch {
         self.bytes.append(&mut other.bytes);
         self.count = self.count.saturating_add(other.count);
         *other = Self::default();
+    }
+
+    /// The most bytes `read` can take pushed onto a batch: when it starts
+    /// a run.
+    pub fn longest_len(read: &Read<'_>) -> usize {
+        const FIELD: usize = 4;
+        let to = read.to.map_or(1, |to| 1 + FIELD + to.len());
+        1 + FIELD
+            + read.who.len()
+            + FIELD
+            + read.at.len()
+            + to
+            + FIELD
+            + read.operation.len()
+            + 8
+            + FIELD
+            + read.key.len()
+            + 1
+            + 4
     }
 
     /// How many reads.
@@ -201,26 +241,34 @@ pub fn decode_entry(bytes: &[u8]) -> Option<Entry<'_>> {
         NEW_RUN => Some(Run {
             who: std::str::from_utf8(cursor.field()?).ok()?,
             at: std::str::from_utf8(cursor.field()?).ok()?,
+            to: match cursor.optional()? {
+                None => None,
+                Some(to) => Some(std::str::from_utf8(to).ok()?),
+            },
             operation: std::str::from_utf8(cursor.field()?).ok()?,
         }),
         _ => return None,
     };
     let time = cursor.u64()?;
     let key = cursor.field()?;
-    let listed = match cursor.byte()? {
-        ABSENT => None,
-        PRESENT => {
+    let flags = cursor.byte()?;
+    if flags & !(LISTED | REFUSED) != 0 {
+        return None;
+    }
+    let listed = match flags & LISTED {
+        0 => None,
+        _ => {
             let mut word = [0; 4];
             word.copy_from_slice(cursor.take(4)?);
             Some(u32::from_le_bytes(word))
         }
-        _ => return None,
     };
     Some(Entry {
         run,
         time,
         key,
         listed,
+        refused: flags & REFUSED != 0,
         len: bytes.len() - cursor.rest.len(),
     })
 }
@@ -234,9 +282,11 @@ mod tests {
             who: "agent:support",
             time: 1_800_000_000_000_000,
             at: "agent/support",
+            to: None,
             operation: "GET",
             key,
             listed,
+            refused: false,
         }
     }
 
@@ -278,7 +328,7 @@ mod tests {
             ..read(b"player/43/gems", None)
         });
 
-        // Tag, time, key and listed: 1 + 8 + 4 + 14 + 1.
+        // Tag, time, key and flags: 1 + 8 + 4 + 14 + 1.
         assert_eq!(run.byte_len() - one.byte_len(), 28);
         assert!(other.byte_len() > run.byte_len());
         assert_eq!(other.iter().nth(1).map(|read| read.operation), Some("TTL"));

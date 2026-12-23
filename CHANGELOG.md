@@ -33,8 +33,9 @@
   authentication, as it may read everything. The log format stays
   version 4, and older logs open as before; **a log holding reads cannot
   be opened by an earlier version, so upgrade replicas before their
-  primary.** `docs/agents.md`; `docs/decisions.md`, "Reads are
-  recorded".
+  primary.** A read whose own record would pass 64 KiB is refused; a
+  record the log refuses leaves its reads held again. `docs/agents.md`;
+  `docs/decisions.md`, "Reads are recorded".
 - **The same write sent twice counts once.** The MCP `commit` tool takes
   an optional `once`, and `SET` takes `ONCE id`: a name the writer
   chooses per write, such as a UUID. Sent again by the same writer, after

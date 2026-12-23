@@ -57,9 +57,11 @@ impl Recorder<'_> {
             who: &token.holder().subject,
             time: now_micros(),
             at,
+            to: None,
             operation,
             key,
             listed: listed.map(|listed| u32::try_from(listed).unwrap_or(u32::MAX)),
+            refused: false,
         };
         match self.writer.note_read(&read) {
             Ok(true) => {

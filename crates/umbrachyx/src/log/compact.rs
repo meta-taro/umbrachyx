@@ -212,9 +212,11 @@ mod tests {
             who: "agent:support",
             time: 3,
             at: "main",
+            to: None,
             operation: "GET",
             key: key.as_bytes(),
             listed: None,
+            refused: false,
         });
         reads
     }

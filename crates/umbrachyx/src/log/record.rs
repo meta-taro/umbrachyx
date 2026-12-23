@@ -670,6 +670,12 @@ fn decode_payload(payload: &[u8]) -> Option<Record> {
         KIND_WITH_READS if has_once => {
             let count = read_u32(cursor.take(LEN_PREFIX)?, 0);
             let reads = ReadBatch::decoded(count, cursor.field()?)?;
+            // The record inside is never reads: refused here, before it
+            // is followed, so a frame of reads nested in reads cannot
+            // take the stack down with it.
+            if matches!(cursor.rest.get(1), Some(&(KIND_READS | KIND_WITH_READS))) {
+                return None;
+            }
             let record = decode_payload(std::mem::take(&mut cursor.rest))?;
             if matches!(record, Record::Reads(_) | Record::WithReads { .. }) {
                 return None;
@@ -825,7 +831,7 @@ impl<'a> Cursor<'a> {
     }
 
     /// `None` when the bytes do not decode; `Some(None)` for an absent field.
-    fn optional(&mut self) -> Option<Option<&'a [u8]>> {
+    pub(super) fn optional(&mut self) -> Option<Option<&'a [u8]>> {
         match self.byte()? {
             ABSENT => Some(None),
             PRESENT => self.field().map(Some),

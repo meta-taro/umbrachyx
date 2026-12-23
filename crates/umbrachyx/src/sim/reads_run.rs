@@ -124,9 +124,11 @@ impl Run {
             who: "agent:support",
             time: self.rng.next_u64(),
             at: "agent/support",
+            to: None,
             operation: if listed.is_some() { "SCAN" } else { "GET" },
             key: &key,
             listed,
+            refused: false,
         };
         let records = self.store.log_records();
         self.store
@@ -257,9 +259,11 @@ impl Run {
             who: "agent:support",
             time: 0,
             at: MAIN_BRANCH,
+            to: None,
             operation: "GET",
             key: b"player/00/gems",
             listed: None,
+            refused: false,
         }
     }
 
