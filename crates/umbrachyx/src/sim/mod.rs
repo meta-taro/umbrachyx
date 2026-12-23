@@ -12,6 +12,7 @@ mod keys_run;
 mod net;
 mod once_run;
 mod plain_run;
+mod reads_run;
 mod rng;
 mod run;
 mod sealed_run;
