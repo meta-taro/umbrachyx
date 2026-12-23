@@ -480,7 +480,9 @@ impl<S: Storage, C: Clock> Core<S, C> {
         if reads.byte_len() >= super::MAX_PENDING_READS_LEN {
             return Err(StoreError::ReadNotRecorded);
         }
-        let is_first = reads.is_empty() && !self.store_has_reads.load(Ordering::Acquire);
+        // The first since the reads were last moved to the store: whoever
+        // moved them may not be the thread that keeps the time.
+        let is_first = reads.is_empty();
         reads.push(read);
         Ok(is_first)
     }
@@ -977,9 +979,11 @@ impl Writer {
     /// Notes a read made under a capability token, to be recorded in the
     /// log with the next group written or by [`Writer::sync_reads`]. It
     /// costs copying the read's fields under a lock no sync holds, and
-    /// never waits for the disk. Says whether it is the first read the
-    /// log does not hold: whoever calls `sync_reads` must then hear of
-    /// it, and call it within [`READS_SYNC_WITHIN`](super::READS_SYNC_WITHIN).
+    /// never waits for the disk. Says whether it is the first read noted
+    /// since the reads were last handed to the store, which may have
+    /// happened on any thread: whoever calls `sync_reads` must then hear
+    /// of it, and call it within [`READS_SYNC_WITHIN`](super::READS_SYNC_WITHIN)
+    /// unless a write carries it sooner.
     ///
     /// Refused, and the read is not to be answered, if it could not be
     /// recorded: the log takes no more records, or holds as many reads
