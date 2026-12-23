@@ -6,6 +6,7 @@
 //! guess where a field ends.
 
 use super::LogError;
+use super::reads::ReadBatch;
 
 /// One entry of the log. A record is one frame, so it is either wholly in
 /// the log or not at all.
@@ -35,6 +36,60 @@ pub enum Record {
         commits: Vec<Commit>,
         puts: Vec<Edit>,
     },
+    /// Reads made under a capability token, written when nothing else
+    /// was to carry them. They change nothing.
+    Reads(ReadBatch),
+    /// Reads, and the record written with them: one frame, so one sync
+    /// makes both durable and a crash keeps both or neither. The record
+    /// is never itself reads.
+    WithReads {
+        reads: ReadBatch,
+        record: Box<Record>,
+    },
+}
+
+impl Record {
+    /// `record`, carrying `reads` before its own, if it has any, as one
+    /// record. No reads leave it as it is.
+    pub fn with_reads(mut reads: ReadBatch, record: Record) -> Record {
+        if reads.is_empty() {
+            return record;
+        }
+        match record {
+            Self::Reads(mut more) => {
+                reads.append(&mut more);
+                Self::Reads(reads)
+            }
+            Self::WithReads {
+                reads: mut more,
+                record,
+            } => {
+                reads.append(&mut more);
+                Self::WithReads { reads, record }
+            }
+            record => Self::WithReads {
+                reads,
+                record: Box::new(record),
+            },
+        }
+    }
+
+    /// The record without the reads written with it, if any.
+    pub fn without_reads(&self) -> Option<&Record> {
+        match self {
+            Self::Reads(_) => None,
+            Self::WithReads { record, .. } => Some(record),
+            other => Some(other),
+        }
+    }
+
+    /// The reads it carries, if any.
+    pub fn reads(&self) -> Option<&ReadBatch> {
+        match self {
+            Self::Reads(reads) | Self::WithReads { reads, .. } => Some(reads),
+            _ => None,
+        }
+    }
 }
 
 /// Changes to one branch, made together, with who made them, why, who
@@ -208,6 +263,10 @@ const KIND_TABLE: u8 = 5;
 const KIND_REJECT: u8 = 6;
 const KIND_PUTS: u8 = 7;
 const KIND_BATCH: u8 = 8;
+/// Added in the same version: a version 4 log without reads holds none
+/// of these, and reads as it did.
+const KIND_READS: u8 = 9;
+const KIND_WITH_READS: u8 = 10;
 /// The version and kind bytes that start every payload.
 const KIND_PREFIX: usize = 2;
 /// The bytes in front of a group's commits: the version, kind and count.
@@ -215,8 +274,8 @@ const KIND_PREFIX: usize = 2;
 const GROUP_OVERHEAD: usize = KIND_PREFIX + LEN_PREFIX;
 const TIME_LEN: usize = 8;
 const ID_LEN: usize = 32;
-const ABSENT: u8 = 0;
-const PRESENT: u8 = 1;
+pub(super) const ABSENT: u8 = 0;
+pub(super) const PRESENT: u8 = 1;
 
 pub fn encode(record: &Record) -> Result<Vec<u8>, LogError> {
     let payload = encode_payload(record)?;
@@ -294,6 +353,23 @@ fn encode_payload(record: &Record) -> Result<Vec<u8>, LogError> {
                 push_commit(&mut payload, commit)?;
             }
             push_edits(&mut payload, puts)?;
+            payload
+        }
+        Record::Reads(reads) => {
+            let mut payload = vec![FORMAT_VERSION, KIND_READS];
+            push_count(&mut payload, reads.len())?;
+            payload.extend_from_slice(reads.bytes());
+            payload
+        }
+        Record::WithReads { reads, record } => {
+            if matches!(**record, Record::Reads(_) | Record::WithReads { .. }) {
+                // Never made so; made one record as it would have been.
+                return encode_payload(&Record::with_reads(reads.clone(), (**record).clone()));
+            }
+            let mut payload = vec![FORMAT_VERSION, KIND_WITH_READS];
+            push_count(&mut payload, reads.len())?;
+            push_field(&mut payload, reads.bytes());
+            payload.extend_from_slice(&encode_payload(record)?);
             payload
         }
     };
@@ -374,7 +450,7 @@ fn push_optional(payload: &mut Vec<u8>, field: Option<&[u8]>) {
     }
 }
 
-fn push_field(payload: &mut Vec<u8>, field: &[u8]) {
+pub(super) fn push_field(payload: &mut Vec<u8>, field: &[u8]) {
     // A field longer than u32 cannot fit in MAX_PAYLOAD_LEN either; it is
     // cut here and the payload is refused for its size right after.
     let len = u32::try_from(field.len()).unwrap_or(u32::MAX);
@@ -586,6 +662,23 @@ fn decode_payload(payload: &[u8]) -> Option<Record> {
             commits: decode_group(&mut cursor, has_once)?,
             puts: decode_edits(&mut cursor)?,
         },
+        KIND_READS if has_once => {
+            let count = read_u32(cursor.take(LEN_PREFIX)?, 0);
+            let reads = ReadBatch::decoded(count, std::mem::take(&mut cursor.rest))?;
+            Record::Reads(reads)
+        }
+        KIND_WITH_READS if has_once => {
+            let count = read_u32(cursor.take(LEN_PREFIX)?, 0);
+            let reads = ReadBatch::decoded(count, cursor.field()?)?;
+            let record = decode_payload(std::mem::take(&mut cursor.rest))?;
+            if matches!(record, Record::Reads(_) | Record::WithReads { .. }) {
+                return None;
+            }
+            Record::WithReads {
+                reads,
+                record: Box::new(record),
+            }
+        }
         _ => return None,
     };
     cursor.rest.is_empty().then_some(record)
@@ -701,22 +794,22 @@ fn bytes_to_text(bytes: &[u8]) -> Option<String> {
     String::from_utf8(bytes.to_vec()).ok()
 }
 
-struct Cursor<'a> {
-    rest: &'a [u8],
+pub(super) struct Cursor<'a> {
+    pub(super) rest: &'a [u8],
 }
 
 impl<'a> Cursor<'a> {
-    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+    pub(super) fn take(&mut self, n: usize) -> Option<&'a [u8]> {
         let (head, tail) = self.rest.split_at_checked(n)?;
         self.rest = tail;
         Some(head)
     }
 
-    fn byte(&mut self) -> Option<u8> {
+    pub(super) fn byte(&mut self) -> Option<u8> {
         self.take(1).map(|b| b[0])
     }
 
-    fn field(&mut self) -> Option<&'a [u8]> {
+    pub(super) fn field(&mut self) -> Option<&'a [u8]> {
         let len = read_u32(self.take(LEN_PREFIX)?, 0) as usize;
         self.take(len)
     }
@@ -725,7 +818,7 @@ impl<'a> Cursor<'a> {
         bytes_to_text(self.field()?)
     }
 
-    fn u64(&mut self) -> Option<u64> {
+    pub(super) fn u64(&mut self) -> Option<u64> {
         let mut word = [0; 8];
         word.copy_from_slice(self.take(8)?);
         Some(u64::from_le_bytes(word))
@@ -1234,3 +1327,7 @@ mod tests {
 #[cfg(test)]
 #[path = "record_once_tests.rs"]
 mod once_tests;
+
+#[cfg(test)]
+#[path = "record_reads_tests.rs"]
+mod reads_tests;

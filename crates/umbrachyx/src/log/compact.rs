@@ -80,15 +80,10 @@ fn cut<S: Storage>(
     let mut last_puts: LastPuts = BTreeMap::new();
     for item in recorded {
         let (number, record) = item?;
-        match record {
-            Record::Puts(puts) => note_puts(&mut last_puts, puts),
-            Record::Batch { commits, puts } => {
-                note_puts(&mut last_puts, puts);
-                if !commits.is_empty() {
-                    entries.push((number, Record::Group(commits)));
-                }
-            }
-            other => entries.push((number, other)),
+        let (kept, puts) = split(record);
+        note_puts(&mut last_puts, puts);
+        if let Some(kept) = kept {
+            entries.push((number, kept));
         }
     }
     log.settle()?;
@@ -116,6 +111,29 @@ fn cut<S: Storage>(
         base_len: bytes.len() as u64,
     };
     Ok(Some((log, (header, bytes), done)))
+}
+
+/// What the base keeps of `record` as it was, and the puts it held, of
+/// which the base keeps only each key's last. A batch's commits are kept
+/// as a group, and reads, which are not puts, are kept whatever they
+/// were written with.
+fn split(record: Record) -> (Option<Record>, Vec<Edit>) {
+    match record {
+        Record::Puts(puts) => (None, puts),
+        Record::Batch { commits, puts } => (
+            (!commits.is_empty()).then_some(Record::Group(commits)),
+            puts,
+        ),
+        Record::WithReads { reads, record } => {
+            let (kept, puts) = split(*record);
+            let kept = match kept {
+                Some(kept) => Record::with_reads(reads, kept),
+                None => Record::Reads(reads),
+            };
+            (Some(kept), puts)
+        }
+        other => (Some(other), Vec::new()),
+    }
 }
 
 /// Each put replaces what an earlier one to the same key said, a removal
@@ -150,7 +168,7 @@ fn puts_records(last_puts: LastPuts) -> impl Iterator<Item = Record> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::log::{Commit, Engine, Erase, Table};
+    use crate::log::{Commit, Engine, Erase, Read, ReadBatch, Table};
     use crate::sim::SimStorage;
 
     type ComesTo = (LastPuts, Vec<Record>);
@@ -161,16 +179,9 @@ mod tests {
         let mut last_puts = BTreeMap::new();
         let mut others = Vec::new();
         for record in records {
-            match record {
-                Record::Puts(puts) => note_puts(&mut last_puts, puts),
-                Record::Batch { commits, puts } => {
-                    note_puts(&mut last_puts, puts);
-                    if !commits.is_empty() {
-                        others.push(Record::Group(commits));
-                    }
-                }
-                other => others.push(other),
-            }
+            let (kept, puts) = split(record);
+            note_puts(&mut last_puts, puts);
+            others.extend(kept);
         }
         (last_puts, others)
     }
@@ -195,7 +206,21 @@ mod tests {
         }
     }
 
-    /// A log of puts overwritten, commits, a batch and an erasure.
+    fn reads(key: &str) -> ReadBatch {
+        let mut reads = ReadBatch::default();
+        reads.push(&Read {
+            who: "agent:support",
+            time: 3,
+            at: "main",
+            operation: "GET",
+            key: key.as_bytes(),
+            listed: None,
+        });
+        reads
+    }
+
+    /// A log of puts overwritten, commits, a batch, an erasure, and reads
+    /// alone and with puts.
     fn written(rounds: usize) -> SimStorage {
         let (mut log, _) = Log::open(SimStorage::default()).unwrap();
         log.append(&Record::Table(Table {
@@ -221,6 +246,12 @@ mod tests {
             puts: vec![put("sessions/2", None)],
         })
         .unwrap();
+        log.append(&Record::with_reads(
+            reads("sessions/1"),
+            Record::Puts(vec![put("sessions/1", Some("read"))]),
+        ))
+        .unwrap();
+        log.append(&Record::Reads(reads("player/1/gems"))).unwrap();
         log.append(&Record::Erase(Erase {
             subject: b"player/1".to_vec(),
             key_fingerprint: [3; 8],
@@ -273,6 +304,25 @@ mod tests {
         let storage = compacted(written(5));
         assert_eq!(opened(storage.clone()), before);
         assert_eq!(storage.base_records(), vec![before.0]);
+    }
+
+    #[test]
+    fn every_read_is_kept_whatever_it_was_written_with() {
+        let storage = compacted(written(2));
+
+        let (_, records) = Log::open(storage).unwrap();
+
+        let keys: Vec<Vec<u8>> = records
+            .iter()
+            .filter_map(Record::reads)
+            .flat_map(|reads| {
+                reads
+                    .iter()
+                    .map(|read| read.key.to_vec())
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert_eq!(keys, [b"sessions/1".to_vec(), b"player/1/gems".to_vec()]);
     }
 
     #[test]

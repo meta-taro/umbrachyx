@@ -18,7 +18,9 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use super::disk::{SimStorage, SyncFault};
 use super::rng::Rng;
-use crate::log::{Branch, Commit, Edit, Engine, Log, LogError, Record, Storage, Table, record};
+use crate::log::{
+    Branch, Commit, Edit, Engine, Log, LogError, Read, ReadBatch, Record, Storage, Table, record,
+};
 
 const STEPS: usize = 64;
 /// The length of the `once` a random commit carries, as a UUID's text.
@@ -363,8 +365,51 @@ fn frame_ends(records: &[Record]) -> Vec<usize> {
 }
 
 /// Mostly commits of one small write, sometimes several writes, removes,
-/// large values that span many sectors, a new branch or a table declared.
+/// large values that span many sectors, a new branch or a table declared;
+/// now and then reads made under a token, alone or with the record.
 fn random_record(rng: &mut Rng) -> Record {
+    if rng.percent(READS_ALONE_PERCENT) {
+        return Record::Reads(random_reads(rng));
+    }
+    let record = random_written(rng);
+    if rng.percent(READS_WITH_PERCENT) {
+        return Record::with_reads(random_reads(rng), record);
+    }
+    record
+}
+
+/// Out of 100, per record: reads alone, and reads with what is written.
+const READS_ALONE_PERCENT: u64 = 5;
+const READS_WITH_PERCENT: u64 = 15;
+
+/// One to a few hundred reads, mostly of one key, some listings.
+fn random_reads(rng: &mut Rng) -> ReadBatch {
+    let mut reads = ReadBatch::default();
+    let count = if rng.percent(70) {
+        1
+    } else {
+        1 + rng.below(300)
+    };
+    for _ in 0..count {
+        let (who_len, at_len) = (1 + rng.below(16) as usize, 1 + rng.below(12) as usize);
+        let key_len = rng.below(32) as usize;
+        let who = rng.ascii(who_len);
+        let at = rng.ascii(at_len);
+        let key = rng.bytes(key_len);
+        let listed = rng.percent(20).then(|| rng.below(1_000) as u32);
+        reads.push(&Read {
+            who: &who,
+            time: rng.next_u64(),
+            at: &at,
+            operation: if listed.is_some() { "SCAN" } else { "GET" },
+            key: &key,
+            listed,
+        });
+    }
+    reads
+}
+
+fn random_written(rng: &mut Rng) -> Record {
     if rng.percent(3) {
         let name_len = 1 + rng.below(24) as usize;
         let who_len = 1 + rng.below(16) as usize;
@@ -427,6 +472,10 @@ fn random_write(rng: &mut Rng) -> Edit {
 
 fn describe(record: &Record) -> String {
     let record = match record {
+        Record::Reads(reads) => return format!("{} reads", reads.len()),
+        Record::WithReads { reads, record } => {
+            return format!("{} reads with {}", reads.len(), describe(record));
+        }
         Record::Commit(record) => record,
         Record::Table(_) => return "table declared".to_owned(),
         _ => return "new branch".to_owned(),

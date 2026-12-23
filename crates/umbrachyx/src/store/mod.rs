@@ -1529,6 +1529,8 @@ impl<S: Storage, C: Clock> Store<S, C> {
                 self.apply_puts(puts);
                 ids
             }
+            Record::Reads(_) => Ok(Vec::new()),
+            Record::WithReads { record, .. } => self.apply(record),
             Record::Table(table) => {
                 self.tables
                     .declare(&table.name, table.engine)
@@ -2005,16 +2007,20 @@ fn keys_lacked(
             _ => None,
         })
         .collect();
-    let commits = records.iter().flat_map(|record| match record {
+    // Reads hold key names and no value.
+    let written = || records.iter().filter_map(Record::without_reads);
+    let commits = written().flat_map(|record| match record {
         Record::Branch(_)
         | Record::Erase(_)
         | Record::Table(_)
         | Record::Reject(_)
-        | Record::Puts(_) => &[][..],
+        | Record::Puts(_)
+        | Record::Reads(_)
+        | Record::WithReads { .. } => &[][..],
         Record::Commit(commit) => std::slice::from_ref(commit),
         Record::Group(commits) | Record::Batch { commits, .. } => commits.as_slice(),
     });
-    let puts = records.iter().flat_map(|record| match record {
+    let puts = written().flat_map(|record| match record {
         Record::Puts(puts) | Record::Batch { puts, .. } => puts.as_slice(),
         _ => &[][..],
     });

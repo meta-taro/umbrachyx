@@ -2,7 +2,8 @@
 //! them, for tools such as `jq` and `grep`. The log itself stays binary;
 //! this is a way to read it, not another form of it.
 //!
-//! Commits written together by one sync are a line each. A value is shown
+//! Commits written together by one sync are a line each, and so is each
+//! read recorded with them. A value is shown
 //! as [`crate::report`] shows values; one whose subject was erased is
 //! `null` with `"erased": true`, and a removal is `null` without it.
 
@@ -11,7 +12,7 @@ use serde_json::{Value, json};
 use super::seal::{Ring, Sealer};
 use super::{Clock, CommitId, Replayed, Store, StoreError, hex};
 use crate::keys::{KeyStorage, Keys};
-use crate::log::{Commit, Edit, Record, Storage};
+use crate::log::{Commit, Edit, Read, Record, Storage};
 use crate::report::shown;
 
 impl<S: Storage, C: Clock> Store<S, C> {
@@ -35,6 +36,10 @@ impl<S: Storage, C: Clock> Store<S, C> {
     }
 
     fn lines(&self, (record, ids): &Replayed, ring: &Ring) -> Vec<Value> {
+        self.lines_of(record, ids, ring)
+    }
+
+    fn lines_of(&self, record: &Record, ids: &[CommitId], ring: &Ring) -> Vec<Value> {
         match record {
             Record::Commit(commit) => ids
                 .iter()
@@ -71,6 +76,12 @@ impl<S: Storage, C: Clock> Store<S, C> {
                 .zip(ids)
                 .map(|(commit, id)| self.commit_line(commit, id, ring))
                 .chain(puts.iter().map(|edit| put_line(edit, ring)))
+                .collect(),
+            Record::Reads(reads) => reads.iter().map(|read| read_line(&read)).collect(),
+            Record::WithReads { reads, record } => reads
+                .iter()
+                .map(|read| read_line(&read))
+                .chain(self.lines_of(record, ids, ring))
                 .collect(),
             Record::Reject(reject) => vec![json!({
                 "record": "reject",
@@ -125,6 +136,20 @@ fn put_line(edit: &Edit, ring: &Ring) -> Value {
     line["record"] = json!("put");
     line["removed"] = json!(edit.value.is_none());
     line
+}
+
+/// One read made under a token: who, when, where, how and which key, or
+/// for a listing what it asked and how many it returned. No value.
+fn read_line(read: &Read<'_>) -> Value {
+    json!({
+        "record": "read",
+        "who": read.who,
+        "time_us": read.time,
+        "at": read.at,
+        "operation": read.operation,
+        "key": shown(Some(read.key)),
+        "listed": read.listed,
+    })
 }
 
 /// Who approved, as a list, as [`crate::report`] writes it.
