@@ -58,7 +58,7 @@ fn seeded(dir: &TempDir) -> FileStore {
             vec![
                 Edit {
                     key: b"player/42/gems".to_vec(),
-                    value: Some(b"120".to_vec()),
+                    value: Some(b"a hundred and twenty".to_vec()),
                 },
                 Edit {
                     key: b"player/7/gems".to_vec(),
@@ -204,7 +204,10 @@ fn an_agents_reads_are_in_the_log_once_answered_and_the_approver_is_told_them() 
     );
     assert_eq!(answer["reads"][2]["to"], MAIN_BRANCH);
     assert_eq!(answer["reads"][3]["refused"], true);
-    assert!(!answer.to_string().contains("120"), "no value is recorded");
+    assert!(
+        !answer.to_string().contains("a hundred and twenty"),
+        "no value is recorded"
+    );
     let (by_key, _) = call(&mut person, "reads", json!({"key": "player/42/gems"}));
     assert_eq!(reads_of(&by_key).len(), 3, "the diff may have returned it");
 }
@@ -267,7 +270,7 @@ fn every_tool_that_reads_is_recorded() {
         (
             "commit",
             json!({"set": {"player/42/gems": "1"}, "why": "refund",
-                   "only_if": {"key": "player/42/gems", "value": "120"}}),
+                   "only_if": {"key": "player/42/gems", "value": "a hundred and twenty"}}),
             "commit",
         ),
         (
