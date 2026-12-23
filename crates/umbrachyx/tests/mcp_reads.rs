@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 use biscuit_auth::KeyPair;
 use serde_json::{Value, json};
 use umbrachyx::capability::{self, Grant, Operation};
-use umbrachyx::log::{Edit, FileStorage};
+use umbrachyx::log::{Edit, Engine, FileStorage};
 use umbrachyx::mcp::Session;
 use umbrachyx::store::{MAIN_BRANCH, Provenance, Store, SystemClock};
 
@@ -179,7 +179,8 @@ fn an_agents_reads_are_in_the_log_once_answered_and_the_approver_is_told_them() 
             request("get", json!({"key": "player/42/gems"})),
             request("history", json!({"key": "player/42/gems"})),
             request("diff", json!({"from": MAIN_BRANCH, "to": MAIN_BRANCH})),
-            // Refused before the key is looked at: nothing was read.
+            // Refused before the key is looked at: nothing was read, and
+            // the attempt is recorded, marked refused.
             request("get", json!({"key": "player/7/gems"})),
         ],
     );
@@ -187,7 +188,7 @@ fn an_agents_reads_are_in_the_log_once_answered_and_the_approver_is_told_them() 
     drop(session);
 
     let store = open(&dir.log());
-    assert_eq!(store.reads().len(), 3);
+    assert_eq!(store.reads().len(), 4);
     let mut person = Session::new(store, &approver(&root, ""), root.public()).expect("starts");
     let (answer, is_error) = call(&mut person, "reads", json!({"holder": AGENT}));
 
@@ -197,9 +198,12 @@ fn an_agents_reads_are_in_the_log_once_answered_and_the_approver_is_told_them() 
         [
             read("get", MAIN_BRANCH, "player/42/gems", None),
             read("history", MAIN_BRANCH, "player/42/gems", None),
-            read("diff", "main..main", "", Some(0)),
+            read("diff", MAIN_BRANCH, "", Some(0)),
+            read("get", MAIN_BRANCH, "player/7/gems", None),
         ]
     );
+    assert_eq!(answer["reads"][2]["to"], MAIN_BRANCH);
+    assert_eq!(answer["reads"][3]["refused"], true);
     assert!(!answer.to_string().contains("120"), "no value is recorded");
     let (by_key, _) = call(&mut person, "reads", json!({"key": "player/42/gems"}));
     assert_eq!(reads_of(&by_key).len(), 3, "the diff may have returned it");
@@ -237,4 +241,78 @@ fn the_reads_tool_is_listed_and_takes_key_or_holder() {
 
     assert!(listed.contains(r#""name":"reads""#));
     assert!(both.1 && neither.1);
+}
+
+/// Every tool the session lists, called so that it reads, leaves one
+/// record: a read under the token is never answered unrecorded. A tool
+/// added belongs in `calls`, or this fails.
+#[test]
+fn every_tool_that_reads_is_recorded() {
+    let dir = TempDir::new("every-tool");
+    let root = KeyPair::new();
+    let mut store = seeded(&dir);
+    store
+        .declare_table(b"cache", Engine::Plain, by_ops())
+        .expect("declares");
+    let token = token(&root, &[Operation::Read, Operation::Write], "", AGENT);
+    let mut session = Session::new(store, &token, root.public()).expect("starts");
+    let calls: [(&str, Value, &str); 8] = [
+        ("get", json!({"key": "player/42/gems"}), "get"),
+        ("history", json!({"key": "player/42/gems"}), "history"),
+        (
+            "diff",
+            json!({"from": MAIN_BRANCH, "to": MAIN_BRANCH}),
+            "diff",
+        ),
+        (
+            "commit",
+            json!({"set": {"player/42/gems": "1"}, "why": "refund",
+                   "only_if": {"key": "player/42/gems", "value": "120"}}),
+            "commit",
+        ),
+        (
+            "put",
+            json!({"set": {"cache/1/gems": "1"}, "only_if": {"key": "cache/1/gems", "absent": true}}),
+            "put",
+        ),
+        ("status", json!({}), "status"),
+        ("permissions", json!({}), "permissions"),
+        ("reads", json!({"holder": AGENT}), "reads holder"),
+    ];
+    let listed = session
+        .handle(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+        .expect("a reply");
+    let listed: Value = serde_json::from_str(&listed).expect("JSON");
+    for tool in listed["result"]["tools"].as_array().expect("tools") {
+        let name = tool["name"].as_str().expect("named");
+        assert!(
+            calls.iter().any(|(called, ..)| *called == name),
+            "{name} is not called"
+        );
+    }
+    let requests: Vec<String> = calls
+        .iter()
+        .map(|(tool, arguments, _)| request(tool, arguments.clone()))
+        .collect();
+
+    serve(&mut session, &requests);
+    drop(session);
+
+    let operations: Vec<String> = open(&dir.log())
+        .reads()
+        .all()
+        .expect("reads back")
+        .into_iter()
+        .map(|read| read.operation)
+        .collect();
+    let expected: Vec<&str> = calls.iter().map(|(_, _, operation)| *operation).collect();
+    assert_eq!(operations, expected);
+}
+
+fn by_ops() -> Provenance {
+    Provenance {
+        who: "ops".to_owned(),
+        why: "tables".to_owned(),
+        approved_by: None,
+    }
 }

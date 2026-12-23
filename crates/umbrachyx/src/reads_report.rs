@@ -39,6 +39,80 @@ pub const CELLS: &str = "UMBRA.CELLS";
 /// never as having read a key.
 pub const READS: &str = "UMBRA.READS";
 
+/// Whether `operation` asks about the reads: such a read is listed under
+/// its holder, never as having returned a key.
+pub fn asks_about_reads(operation: &str) -> bool {
+    operation.starts_with(READS) || operation.starts_with("reads")
+}
+
+/// What a read to be recorded was, before who made it and when: the
+/// same for every command and tool that reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadOf<'a> {
+    pub operation: &'a str,
+    pub at: &'a str,
+    pub to: Option<&'a str>,
+    pub key: &'a [u8],
+    pub listed: Option<usize>,
+    pub refused: bool,
+}
+
+impl<'a> ReadOf<'a> {
+    /// A read of one key on `at`.
+    pub fn key(operation: &'a str, at: &'a str, key: &'a [u8]) -> Self {
+        Self {
+            operation,
+            at,
+            to: None,
+            key,
+            listed: None,
+            refused: false,
+        }
+    }
+
+    /// A listing on `at` that asked for `key` (a prefix, a pattern, where
+    /// it began, or nothing) and returned `listed`.
+    pub fn listing(operation: &'a str, at: &'a str, key: &'a [u8], listed: usize) -> Self {
+        Self {
+            listed: Some(listed),
+            ..Self::key(operation, at, key)
+        }
+    }
+
+    /// A diff from `from` to `to` that returned `listed` keys.
+    pub fn diff(operation: &'a str, from: &'a str, to: &'a str, listed: usize) -> Self {
+        Self {
+            to: Some(to),
+            ..Self::listing(operation, from, b"", listed)
+        }
+    }
+
+    /// The same, refused by the token: nothing was read.
+    pub fn refused(self) -> Self {
+        Self {
+            refused: true,
+            listed: None,
+            ..self
+        }
+    }
+
+    /// The read as recorded, by `who` at `time`.
+    pub fn by(self, who: &'a str, time: u64) -> Read<'a> {
+        Read {
+            who,
+            time,
+            at: self.at,
+            to: self.to,
+            operation: self.operation,
+            key: self.key,
+            listed: self
+                .listed
+                .map(|listed| u32::try_from(listed).unwrap_or(u32::MAX)),
+            refused: self.refused,
+        }
+    }
+}
+
 /// Whose reads, or of what.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Asked {
@@ -76,7 +150,7 @@ pub fn covers(read: &Read<'_>, key: &[u8]) -> bool {
     match read.operation {
         SCAN => read.key.is_empty() || crate::glob::matches(read.key, key),
         CELLS => key > read.key,
-        READS => false,
+        operation if asks_about_reads(operation) => false,
         _ => true,
     }
 }

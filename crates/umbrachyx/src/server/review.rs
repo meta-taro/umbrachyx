@@ -32,9 +32,11 @@ use std::time::SystemTime;
 use biscuit_auth::PublicKey;
 
 use super::MAX_PAGE;
+use super::reads::Recorder;
 use super::resp::Reply;
 use super::session::{Session, approves, no_auth, no_permission};
 use crate::capability::{Denied, Operation, Reads, Request, Scope};
+use crate::reads_report::ReadOf;
 use crate::store::{
     Approved, CommitId, Decided, Decision as Made, Inspect, MAIN_BRANCH, PendingChange, Provenance,
     StoreError, Writer, hex,
@@ -54,27 +56,42 @@ const MAX_TABLES_SHOWN: usize = 100;
 
 /// The reply to one of these commands, or `None` for any other.
 pub(super) fn answer(
-    writer: &Writer,
+    recorder: &Recorder<'_>,
     session: &Session,
     root: Option<PublicKey>,
     require_auth: bool,
     name: &str,
     args: &[Vec<u8>],
 ) -> Option<Reply> {
+    let writer = recorder.writer;
     Some(match (name, args) {
+        // Read by a token: recorded as a listing of how many it returned,
+        // or as refused.
         ("UMBRA.PENDING" | "UMBRA.DECISIONS", _) => match Shown::to(session, require_auth) {
-            Ok(shown) => listed(writer, &shown, name, args),
-            Err(refused) => refused,
+            Ok(shown) => {
+                let reply = listed(writer, &shown, name, args);
+                let what = match &reply {
+                    Reply::Array(rows) => ReadOf::listing(name, "", b"", rows.len()),
+                    _ => ReadOf::listing(name, "", b"", 0),
+                };
+                recorder.answered(session, what, reply)
+            }
+            Err(refusal) => {
+                recorder.refused_for(session, ReadOf::listing(name, "", b"", 0), refusal)
+            }
         },
-        ("UMBRA.APPROVE", [branch, head, reason]) => decide(
-            writer,
-            session,
-            root,
-            branch,
-            head,
-            reason,
-            Decision::Approve,
-        ),
+        ("UMBRA.APPROVE", [branch, head, reason]) => {
+            let reply = decide(
+                writer,
+                session,
+                root,
+                branch,
+                head,
+                reason,
+                Decision::Approve,
+            );
+            conflicts_read(recorder, session, name, branch, reply)
+        }
         ("UMBRA.REJECT", [branch, head, reason]) => decide(
             writer,
             session,
@@ -87,6 +104,26 @@ pub(super) fn answer(
         ("UMBRA.APPROVE" | "UMBRA.REJECT", _) => wrong_arguments(name),
         _ => return None,
     })
+}
+
+/// `reply`, the answer to an approval, once a refusal that names the
+/// keys in conflict is recorded as a read of them: how many it named.
+fn conflicts_read(
+    recorder: &Recorder<'_>,
+    session: &Session,
+    name: &str,
+    branch: &[u8],
+    reply: Reply,
+) -> Reply {
+    let Reply::Error(text) = &reply else {
+        return reply;
+    };
+    let Some(keys) = text.strip_prefix("CONFLICT ") else {
+        return reply;
+    };
+    let named = keys.split(' ').take_while(|word| *word != "and").count();
+    let branch = String::from_utf8_lossy(branch);
+    recorder.answered(session, ReadOf::listing(name, &branch, b"", named), reply)
 }
 
 fn wrong_arguments(name: &str) -> Reply {

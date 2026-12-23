@@ -97,7 +97,8 @@ fn a_tokens_reads_are_recorded_with_its_holder_and_keys() {
     assert_eq!(keys.len(), 1);
     client.json(&["UMBRA.HISTORY", BRANCH, "player/7/gems"]);
     client.json(&["UMBRA.CELLS", BRANCH]);
-    // Refused before the key is looked at: nothing was read.
+    // Refused before the key is looked at: nothing was read, and the
+    // attempt is recorded, marked refused.
     assert!(
         client
             .refusal(&["GET", "player/8/gems"])
@@ -115,8 +116,11 @@ fn a_tokens_reads_are_recorded_with_its_holder_and_keys() {
             read(AGENT, "SCAN", BRANCH, "", Some(1)),
             read(AGENT, "UMBRA.HISTORY", BRANCH, "player/7/gems", None),
             read(AGENT, "UMBRA.CELLS", BRANCH, "", Some(1)),
+            read(AGENT, "GET", BRANCH, "player/8/gems", None),
         ]
     );
+    assert_eq!(answer["reads"][5]["refused"], true);
+    assert_eq!(answer["reads"][0]["refused"], false);
     assert!(
         answer["reads"][0]["time_us"]
             .as_u64()
@@ -286,4 +290,120 @@ fn a_replica_refuses_reads_under_a_token_it_cannot_record() {
     }
     drop(client);
     drop(committer);
+}
+
+/// Each read as (operation, refused), in order.
+fn operations(answer: &Value) -> Vec<(String, bool)> {
+    answer["reads"]
+        .as_array()
+        .expect("a list of reads")
+        .iter()
+        .map(|read| {
+            let operation = read["operation"].as_str().expect("operation").to_owned();
+            (operation, read["refused"].as_bool().expect("refused"))
+        })
+        .collect()
+}
+
+/// Every command that reads, sent under a token, leaves one record: the
+/// ones it is answered and the ones the token refuses, marked so. A read
+/// under a token is never answered unrecorded. A command added that
+/// reads belongs in this list.
+#[test]
+fn every_read_command_under_a_token_is_recorded_answered_or_refused() {
+    let dir = TempDir::new("every");
+    let root = KeyPair::new();
+    let mut served = start(&dir, |server| server.public_key(root.public()));
+    let client = &mut served.client;
+    client.auth(&agent(&root));
+    let commands: [(&[&str], &str, bool); 18] = [
+        (&["GET", "player/7/gems"], "GET", false),
+        (&["GET", "player/8/gems"], "GET", true),
+        (&["TYPE", "player/7/gems"], "TYPE", false),
+        (&["TTL", "player/8/gems"], "TTL", true),
+        (&["SCAN", "0"], "SCAN", false),
+        (&["SET", "player/7/gems", "1", "NX"], "SET", false),
+        (&["SET", "player/8/gems", "1", "XX"], "SET", false),
+        (&["UMBRA.BRANCHES"], "UMBRA.BRANCHES", false),
+        (&["UMBRA.TABLES"], "UMBRA.TABLES", false),
+        (&["UMBRA.CELLS", BRANCH], "UMBRA.CELLS", false),
+        (
+            &["UMBRA.HISTORY", BRANCH, "player/7/gems"],
+            "UMBRA.HISTORY",
+            false,
+        ),
+        (&["UMBRA.LOG", BRANCH], "UMBRA.LOG", false),
+        (&["UMBRA.DIFF", MAIN_BRANCH, BRANCH], "UMBRA.DIFF", false),
+        (&["UMBRA.PENDING"], "UMBRA.PENDING", false),
+        (&["UMBRA.DECISIONS"], "UMBRA.DECISIONS", false),
+        (&["UMBRA.BACKUP"], "UMBRA.BACKUP", true),
+        (&["UMBRA.REPLICATION"], "UMBRA.REPLICATION", true),
+        (&["UMBRA.READS", "HOLDER", AGENT], "UMBRA.READS", true),
+    ];
+    for (command, _, _) in &commands {
+        client.ask(command);
+    }
+    client.auth(&approver(&root, ""));
+
+    let answer = settled(client, &["UMBRA.READS", "HOLDER", AGENT]);
+
+    let expected: Vec<(String, bool)> = commands
+        .iter()
+        .map(|(_, operation, refused)| ((*operation).to_owned(), *refused))
+        .collect();
+    // The SET to a key outside the token is refused for the write, before
+    // anything is read: not a read.
+    let expected: Vec<(String, bool)> = expected
+        .into_iter()
+        .enumerate()
+        .filter(|(at, _)| *at != 6)
+        .map(|(_, read)| read)
+        .collect();
+    assert_eq!(operations(&answer), expected);
+    let diff = &answer["reads"][11];
+    assert_eq!(
+        (diff["at"].as_str(), diff["to"].as_str()),
+        (Some(MAIN_BRANCH), Some(BRANCH))
+    );
+    assert_eq!(
+        answer["reads"][1]["key"], "player/8/gems",
+        "what was asked for"
+    );
+}
+
+/// An approval refused for keys in conflict names them: a read of how
+/// many it named.
+#[test]
+fn an_approval_that_names_keys_in_conflict_is_recorded_as_a_read() {
+    let dir = TempDir::new("conflict");
+    let root = KeyPair::new();
+    let mut served = start(&dir, |server| server.public_key(root.public()));
+    let client = &mut served.client;
+    client.auth(&approver(&root, ""));
+    let branches = client.json(&["UMBRA.BRANCHES"]);
+    let head = |name: &str| {
+        branches["branches"]
+            .as_array()
+            .expect("branches")
+            .iter()
+            .find(|branch| branch["name"] == name)
+            .and_then(|branch| branch["head"].as_str())
+            .expect("a head")
+            .to_owned()
+    };
+    let (other, served_head) = (head(OTHER_BRANCH), head(BRANCH));
+    // Main takes the guild's gems from the other branch, so the branch
+    // served, which changed them too, is in conflict.
+    let approved = client.ask(&["UMBRA.APPROVE", OTHER_BRANCH, &other, "invoice"]);
+    assert!(matches!(approved, Resp::Bulk(Some(_))), "{approved:?}");
+    let refusal = client.refusal(&["UMBRA.APPROVE", BRANCH, &served_head, "season"]);
+    assert!(refusal.starts_with("CONFLICT "), "{refusal}");
+
+    let answer = settled(client, &["UMBRA.READS", "HOLDER", "person:lead"]);
+
+    let operations = operations(&answer);
+    assert!(
+        operations.contains(&("UMBRA.APPROVE".to_owned(), false)),
+        "{operations:?}"
+    );
 }

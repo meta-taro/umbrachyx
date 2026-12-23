@@ -207,12 +207,15 @@ to write.
 
 Every read a tool answers is recorded in the log under the token's
 holder: `get` and `history` with their key and branch, `diff` with the
-two revisions and how many keys it returned, and the `only_if` of
-`commit` and `put`, since whether the write is made says what the key
-held. No value is recorded. A read refused by the token reads nothing
-and is not recorded. The records are written once each reply is sent,
-so the agent does not wait for them; if one cannot be written, the read
-is refused rather than answered unrecorded.
+two revisions and how many keys it returned, the `only_if` of `commit`
+and `put`, since whether the write is made says what the key held, and
+`status`, `permissions` and `reads`. No value is recorded. A read the
+token refuses reads nothing and is recorded all the same, marked
+refused, with the key the agent asked for: probing outside the token
+leaves a trace, and the agent is told what it was told before. The
+records are written once each reply is sent, so the agent does not wait
+for them; if one cannot be written, the read is refused rather than
+answered unrecorded.
 
 A person whose token may approve every key (its key prefix is empty)
 asks with `reads`, giving `key` or `holder`, and optionally `since` (a
@@ -222,9 +225,11 @@ time in microseconds), `after` (the `next` of the page before) and
 ```json
 {"asked": {"holder": "agent:support"},
  "reads": [{"number": 0, "who": "agent:support", "time_us": 1765432100000000,
-            "at": "agent/support", "operation": "get", "key": "player/42/gems", "listed": null},
+            "at": "agent/support", "to": null, "operation": "get", "key": "player/42/gems",
+            "listed": null, "refused": false},
            {"number": 1, "who": "agent:support", "time_us": 1765432100400000,
-            "at": "main..agent/support", "operation": "diff", "key": "", "listed": 2}],
+            "at": "main", "to": "agent/support", "operation": "diff", "key": "",
+            "listed": 2, "refused": false}],
  "next": null}
 ```
 
@@ -232,7 +237,10 @@ time in microseconds), `after` (the `next` of the page before) and
 the answer includes every listing that could have returned the key, so
 it says who may have seen it. Over the Redis protocol, `UMBRA.READS KEY
 <key>` or `UMBRA.READS HOLDER <holder>`, with `SINCE`, `AFTER` and
-`LIMIT`, answers the same. Any other token is refused, in the same words
+`LIMIT`, answers the same, without waiting: reads answered in the last
+100 ms may not be listed yet, and `waiting` says some are. A page looks
+at a million reads at most, so it may hold fewer than asked, with a
+`next` to go on from. Any other token is refused, in the same words
 whatever it asks.
 
 There is no tool to merge or to erase. A person reviews the agent's branch

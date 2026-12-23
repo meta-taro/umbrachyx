@@ -72,6 +72,7 @@ mod tls;
 
 pub use history::MAX_PAGE;
 
+use crate::reads_report::ReadOf;
 use resp::{Command, Reply};
 use session::Session;
 pub use session::UNAUTHENTICATED;
@@ -363,9 +364,11 @@ impl Server {
             ("GET", [key]) => match session.may_read(&self.branch, key, self.require_auth) {
                 Ok(()) => {
                     let value = Reply::Bulk(self.reader.view().get_once(&self.branch, key));
-                    recorder.answered(session, "GET", &self.branch, key, value)
+                    recorder.answered(session, ReadOf::key("GET", &self.branch, key), value)
                 }
-                Err(refused) => refused,
+                Err(refusal) => {
+                    recorder.refused_for(session, ReadOf::key("GET", &self.branch, key), refusal)
+                }
             },
             ("AUTH", args) => session.authenticate(self.public_key, args),
             ("SET", [key, value, options @ ..]) => {
@@ -379,14 +382,19 @@ impl Server {
                 let asked = session
                     .may_write(&self.branch, key, self.require_auth)
                     .and_then(|()| match reads {
-                        true => session.may_read(&self.branch, key, self.require_auth),
+                        true => session
+                            .may_read(&self.branch, key, self.require_auth)
+                            .map_err(|refusal| {
+                                let what = ReadOf::key("SET", &self.branch, key);
+                                recorder.refused_for(session, what, refusal)
+                            }),
                         false => Ok(()),
                     })
                     .and_then(|()| set::SetOptions::parse(options))
                     .and_then(|options| match reads {
                         // What it is answered says what the key held.
                         true => recorder
-                            .note_for(session, "SET", &self.branch, key, None)
+                            .note_for(session, ReadOf::key("SET", &self.branch, key))
                             .map(|()| options),
                         false => Ok(options),
                     });
@@ -411,7 +419,7 @@ impl Server {
             _ => {
                 let require_auth = self.require_auth;
                 if let Some(reply) = review::answer(
-                    &self.writer,
+                    &recorder,
                     session,
                     self.public_key,
                     require_auth,
@@ -442,10 +450,14 @@ impl Server {
                 }
                 // How the backup and the replicas are doing counts every
                 // record of the store.
-                if matches!(name.as_str(), backups::BACKUP | replication::REPLICATION)
-                    && let Err(refused) = session.may_ask_how_the_server_does(require_auth)
-                {
-                    return Some(Step::Reply(refused));
+                if matches!(name.as_str(), backups::BACKUP | replication::REPLICATION) {
+                    let what = ReadOf::key(&name, "", b"");
+                    if let Err(refusal) = session.may_ask_how_the_server_does(require_auth) {
+                        return Some(Step::Reply(recorder.refused_for(session, what, refusal)));
+                    }
+                    if let Err(refusal) = recorder.note_for(session, what) {
+                        return Some(Step::Reply(refusal));
+                    }
                 }
                 if let Some(reply) =
                     backups::reply(&self.writer, self.backing_up.as_ref(), &name, args)

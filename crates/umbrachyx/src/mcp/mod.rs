@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 
 use crate::capability::{Denied, Holder, Operation, Reads, Verified};
 use crate::log::Storage;
+use crate::reads_report::ReadOf;
 use crate::store::{Clock, Store};
 
 /// The newest protocol version spoken, and the older ones still accepted.
@@ -131,7 +132,7 @@ impl<S: Storage, C: Clock> Session<S, C> {
         let name = params.get("name").and_then(Value::as_str).unwrap_or("");
         let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
         let outcome = match about::call(self, name, &arguments) {
-            Some(outcome) => outcome,
+            Some(outcome) => self.recorded_about(name, outcome),
             None => match reads::call(self, name, &arguments) {
                 Some(outcome) => outcome,
                 None => tools::call(self, name, &arguments)
@@ -148,6 +149,31 @@ impl<S: Storage, C: Clock> Session<S, C> {
             "content": [{"type": "text", "text": text}],
             "isError": is_error,
         }))
+    }
+
+    /// `outcome` of `status` or `permissions`, once it is noted as a read
+    /// of the session's own branch and how many rows it returned, or as
+    /// refused: both read what the store holds of the token's branch.
+    fn recorded_about(
+        &mut self,
+        name: &str,
+        outcome: Result<Value, String>,
+    ) -> Result<Value, String> {
+        let branch = self.holder.branch.clone();
+        match outcome {
+            Ok(value) => {
+                let rows = ["decisions", "tables"]
+                    .iter()
+                    .find_map(|field| value[*field].as_array())
+                    .map_or(0, Vec::len);
+                self.note(ReadOf::listing(name, &branch, b"", rows))?;
+                Ok(value)
+            }
+            Err(refusal) if refusal.starts_with("refused") => {
+                Err(self.denied(ReadOf::listing(name, &branch, b"", 0), refusal))
+            }
+            Err(other) => Err(other),
+        }
     }
 
     /// Asks the token whether this one key may be read or written on

@@ -24,11 +24,15 @@
   percentile half a millisecond more. `UMBRA.READS KEY <key> | HOLDER <holder>` and the
   MCP `reads` tool say who read what, to a token that may approve every
   key and to no other. Compaction, replicas, backups and the export keep
-  them. A run of reads names its holder, branch and operation once:
+  them. Every command and tool that reads is recorded, `UMBRA.PENDING`,
+  `UMBRA.DECISIONS`, `UMBRA.BACKUP`, `UMBRA.REPLICATION`, a conflicting
+  `UMBRA.APPROVE` and the MCP `status` and `permissions` among them, and
+  so is a read the token refused, marked refused with the key asked for;
+  the caller is told the same words as before. A diff's two revisions
+  are fields of their own. A run of reads names its holder, branch and operation once:
   about 30 bytes a `GET` in the log and 39 in memory. A replica cannot
   record reads, so it refuses those made under a token; reads without
-  one are answered there as before. `UMBRA.PENDING` and
-  `UMBRA.DECISIONS` are not recorded yet. A connection without `AUTH`
+  one are answered there as before. A connection without `AUTH`
   may ask `UMBRA.READS` where the server does not require
   authentication, as it may read everything. The log format stays
   version 4, and older logs open as before; **a log holding reads cannot

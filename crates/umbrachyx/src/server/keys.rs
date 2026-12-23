@@ -37,6 +37,7 @@ use super::resp::Reply;
 use super::session::{self, Session, no_permission};
 use crate::capability::{Denied, Reads};
 use crate::glob;
+use crate::reads_report::ReadOf;
 use crate::store::View;
 use crate::tree::Bytes;
 
@@ -64,28 +65,35 @@ pub(super) fn answer(
     let token = token.as_ref();
     let holds =
         |key: &[u8]| session::may_read(token, branch, key).map(|()| view.contains(branch, key));
-    let note = |key: &[u8], listed: Option<usize>| recorder.note(token, name, branch, key, listed);
-    let answered = |key: &[u8], reply: Reply| match note(key, None) {
-        Ok(()) => reply,
-        Err(refused) => refused,
-    };
+    let answered =
+        |key: &[u8], reply: Reply| match recorder.note(token, ReadOf::key(name, branch, key)) {
+            Ok(()) => reply,
+            Err(refused) => refused,
+        };
+    let refused =
+        |key: &[u8], refusal| recorder.refused(token, ReadOf::key(name, branch, key), refusal);
     Some(match (name, args) {
         ("TYPE", [key]) => match holds(key) {
             Ok(holds) => answered(key, Reply::Simple(if holds { "string" } else { "none" })),
-            Err(refused) => refused,
+            Err(refusal) => refused(key, refusal),
         },
         ("TTL", [key]) => match holds(key) {
             Ok(holds) => answered(key, Reply::Integer(if holds { -1 } else { -2 })),
-            Err(refused) => refused,
+            Err(refusal) => refused(key, refusal),
         },
         ("SCAN", [cursor, options @ ..]) => match scan(view, branch, token, cursor, options) {
             // What it asked for is its pattern; the number, the keys it
             // returned.
-            Ok((reply, pattern, listed)) => match note(pattern, Some(listed)) {
-                Ok(()) => reply,
-                Err(refused) => refused,
-            },
-            Err(refused) => refused,
+            Ok((reply, pattern, listed)) => {
+                match recorder.note(token, ReadOf::listing(name, branch, pattern, listed)) {
+                    Ok(()) => reply,
+                    Err(refused) => refused,
+                }
+            }
+            Err(Scanned::Refused(refusal, pattern)) => {
+                recorder.refused(token, ReadOf::listing(name, branch, pattern, 0), refusal)
+            }
+            Err(Scanned::Malformed(reply)) => reply,
         },
         ("TYPE" | "TTL" | "SCAN", _) => Reply::Error(format!(
             "ERR wrong number of arguments for '{}' command",
@@ -95,6 +103,14 @@ pub(super) fn answer(
     })
 }
 
+/// Why a `SCAN` was not answered.
+enum Scanned<'o> {
+    /// The token refused it; what it asked for.
+    Refused(Reply, &'o [u8]),
+    /// Its arguments were not a `SCAN`'s.
+    Malformed(Reply),
+}
+
 /// The reply to a `SCAN`, with its pattern and how many keys it returned.
 fn scan<'o>(
     view: &View,
@@ -102,21 +118,30 @@ fn scan<'o>(
     token: Option<&Reads<'_>>,
     cursor: &[u8],
     options: &'o [Vec<u8>],
-) -> Result<(Reply, &'o [u8], usize), Reply> {
+) -> Result<(Reply, &'o [u8], usize), Scanned<'o>> {
     let Some(skip) = std::str::from_utf8(cursor)
         .ok()
         .and_then(|cursor| cursor.parse::<usize>().ok())
     else {
-        return Err(Reply::Error("ERR invalid cursor".to_owned()));
+        return Err(Scanned::Malformed(Reply::Error(
+            "ERR invalid cursor".to_owned(),
+        )));
     };
     let Some((pattern, count)) = scan_options(options) else {
-        return Err(Reply::Error("ERR syntax error".to_owned()));
+        return Err(Scanned::Malformed(Reply::Error(
+            "ERR syntax error".to_owned(),
+        )));
     };
     let (keys, has_more) = match token {
         None => view.keys(branch, skip, count),
         Some(token) => match keys_of(view, branch, token, skip, count) {
             Ok(found) => found,
-            Err(denied) => return Err(no_permission(denied)),
+            Err(denied) => {
+                return Err(Scanned::Refused(
+                    no_permission(denied),
+                    pattern.unwrap_or_default(),
+                ));
+            }
         },
     };
     let next = if has_more { skip + count } else { 0 };

@@ -1814,20 +1814,32 @@ is.
 
 - **What is recorded: who, when, where, how, and which key; never the
   value.** The token's holder (as the token names it, never anything the
-  client sends), the time in microseconds, the branch read or the
-  revisions a diff compared (`from..to`), the command or tool, and the
-  key. A listing records what it asked (a `SCAN` pattern, where a walk of
-  cells began, nothing for a diff or a log) and how many keys or rows it
-  returned, not the keys: a page of a thousand cells would be a thousand
-  records. A read refused before anything was looked at is not recorded.
+  client sends), the time in microseconds, the branch read, or for a
+  diff its two revisions, each a field of its own (a branch's name may
+  hold `..`), the command or tool, and the key. A listing records what
+  it asked (a `SCAN` pattern, where a walk of cells began, nothing for a
+  diff or a log) and how many keys or rows it returned, not the keys: a
+  page of a thousand cells would be a thousand records. **A read the
+  token refused is recorded too, marked refused, with the key asked
+  for**: nothing was read, and an agent probing outside its token leaves
+  a trace of every probe. The caller is told the same words as before,
+  whether or not the refusal could be recorded.
 - **Only reads under a token.** An MCP session always holds one; a Redis
   connection holds one once it sent `AUTH`. A connection without `AUTH`
   has no holder to record, and its `GET` only asks whether the session
-  holds a token. Over Redis these are recorded: `GET`, `TYPE`, `TTL`, a
-  `SET` whose condition (`NX`, `XX`, `IFEQ`, `GET`) reads the key, `SCAN`,
-  and `UMBRA.BRANCHES`, `UMBRA.TABLES`, `UMBRA.CELLS`, `UMBRA.HISTORY`,
-  `UMBRA.LOG`, `UMBRA.DIFF`; over MCP, `get`, `history`, `diff`, and the
-  `only_if` of `commit` and `put`.
+  holds a token. **Every command and tool that reads is recorded, so a
+  read under a token is never answered unrecorded.** Over Redis: `GET`,
+  `TYPE`, `TTL`, a `SET` whose condition (`NX`, `XX`, `IFEQ`, `GET`)
+  reads the key, `SCAN`, `UMBRA.BRANCHES`, `UMBRA.TABLES`,
+  `UMBRA.CELLS`, `UMBRA.HISTORY`, `UMBRA.LOG`, `UMBRA.DIFF`,
+  `UMBRA.PENDING`, `UMBRA.DECISIONS`, `UMBRA.BACKUP`,
+  `UMBRA.REPLICATION`, `UMBRA.READS` (as `UMBRA.READS KEY` or
+  `UMBRA.READS HOLDER`), and an `UMBRA.APPROVE` refused for keys in
+  conflict, which names them. Over MCP: `get`, `history`, `diff`, the
+  `only_if` of `commit` and `put`, `status`, `permissions` and `reads`
+  (as `reads key` or `reads holder`). A test sends each under a token
+  and finds one record for each, and the MCP one fails for a tool listed
+  and not called.
 - **A read is answered without waiting for its record.** The record is
   noted (copied into a buffer no sync holds) before the answer goes out,
   and written in the frame of the next record written for a commit or a
@@ -1976,9 +1988,11 @@ is.
   read from the server it follows". It writes nothing of its own, so it
   could only answer them unrecorded. Reads without a token are answered
   as before. This holds until replicas can send their reads on to the
-  primary. A replica that holds current values only keeps none of its
-  primary's reads, and answers `UMBRA.READS` with an empty page.
-- **Not recorded yet**: `UMBRA.PENDING` and `UMBRA.DECISIONS`.
+  primary. `UMBRA.READS` is a read too: under a token a replica refuses
+  it in the same words. A connection without `AUTH`, on a replica that
+  does not require authentication, is answered from the primary's reads
+  the replica holds, and by one that holds current values only, which
+  keeps none, with an empty page.
 - **Stop if** recording costs a `GET` under a token more than a quarter,
   a write's median more than a tenth at 100,000 recorded reads a second,
   or a crash test finds a synced read missing; or if what is kept of

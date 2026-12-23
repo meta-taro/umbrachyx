@@ -35,6 +35,7 @@ use super::reads::Recorder;
 use super::resp::Reply;
 use super::session::Session;
 use crate::log::Engine;
+use crate::reads_report::ReadOf;
 use crate::report;
 use crate::store::{CommitId, Inspect, StoreError, short};
 
@@ -125,10 +126,14 @@ pub(super) fn answer(
     if let Some(token) = token {
         let answer = match scoped::answer(writer, served, &token, &question) {
             Ok(answer) => answer,
-            Err(refused) => return Some(refused),
+            Err(scoped::Unanswered::ByToken(refusal)) => {
+                let what = recorded(name, &question, None);
+                return Some(recorder.refused(Some(&token), what, refusal));
+            }
+            Err(scoped::Unanswered::Other(reply)) => return Some(reply),
         };
-        let (at, key, listed) = recorded(&question, &answer);
-        return Some(match recorder.note(Some(&token), name, &at, &key, listed) {
+        let what = recorded(name, &question, Some(&answer));
+        return Some(match recorder.note(Some(&token), what) {
             Ok(()) => Reply::Bulk(Some(answer.to_string().into_bytes())),
             Err(refused) => refused,
         });
@@ -180,19 +185,24 @@ fn read(name: &str, args: &[Vec<u8>]) -> Option<Result<Question, String>> {
 /// or where a listing began, and for a listing how many rows it returned.
 /// Which branches and tables there are names no key, and is a listing of
 /// none.
-fn recorded(question: &Question, answer: &Value) -> (String, Vec<u8>, Option<usize>) {
-    let rows = |field: &str| answer[field].as_array().map(Vec::len);
+fn recorded<'q>(name: &'q str, question: &'q Question, answer: Option<&Value>) -> ReadOf<'q> {
+    let rows = |field: &str| {
+        answer
+            .and_then(|answer| answer[field].as_array())
+            .map_or(0, Vec::len)
+    };
     match question {
-        Question::Branches => (String::new(), Vec::new(), rows("branches")),
-        Question::Tables => (String::new(), Vec::new(), rows("tables")),
-        Question::Cells { branch, after } => (
-            branch.clone(),
-            after.clone().unwrap_or_default(),
+        Question::Branches => ReadOf::listing(name, "", b"", rows("branches")),
+        Question::Tables => ReadOf::listing(name, "", b"", rows("tables")),
+        Question::Cells { branch, after } => ReadOf::listing(
+            name,
+            branch,
+            after.as_deref().unwrap_or_default(),
             rows("cells"),
         ),
-        Question::History { branch, key } => (branch.clone(), key.clone(), None),
-        Question::Log { branch } => (branch.clone(), Vec::new(), rows("commits")),
-        Question::Diff { from, to } => (format!("{from}..{to}"), Vec::new(), rows("changes")),
+        Question::History { branch, key } => ReadOf::key(name, branch, key),
+        Question::Log { branch } => ReadOf::listing(name, branch, b"", rows("commits")),
+        Question::Diff { from, to } => ReadOf::diff(name, from, to, rows("changes")),
     }
 }
 

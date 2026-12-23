@@ -18,9 +18,13 @@ use serde_json::{Value, json};
 
 use super::Session;
 use super::tools::refused;
-use crate::log::{Read, Storage};
-use crate::reads_report::{self, Asked, Question};
+use crate::log::Storage;
+use crate::reads_report::{self, Asked, Question, ReadOf};
 use crate::store::{Clock, SystemClock};
+
+/// How a question about the reads is recorded: what it asked by.
+const READS_BY_KEY: &str = "reads key";
+const READS_BY_HOLDER: &str = "reads holder";
 
 /// What a token that may not ask is told.
 pub(super) const NOT_AN_APPROVER: &str =
@@ -70,20 +74,25 @@ pub(super) fn call<S: Storage, C: Clock>(
 }
 
 fn reads<S: Storage, C: Clock>(session: &mut Session<S, C>, arguments: &Value) -> Outcome {
-    if !session.reads().approves_everything().map_err(refused)? {
-        return Err(NOT_AN_APPROVER.to_owned());
-    }
     let question = question(arguments)?;
+    let (operation, key) = match &question.asked {
+        Asked::Key(key) => (READS_BY_KEY, key.clone()),
+        Asked::Holder(who) => (READS_BY_HOLDER, who.as_bytes().to_vec()),
+    };
+    let refusal = match session.reads().approves_everything() {
+        Ok(true) => None,
+        Ok(false) => Some(NOT_AN_APPROVER.to_owned()),
+        Err(denied) => Some(refused(denied)),
+    };
+    if let Some(refusal) = refusal {
+        return Err(session.denied(ReadOf::key(operation, "", &key), refusal));
+    }
     // The reads answered before are in the log first, so the answer
     // holds them.
     session.store.sync_reads().map_err(|e| e.to_string())?;
     let page = reads_report::page(&question, &session.store.reads()).map_err(|e| e.to_string())?;
     let listed = page["reads"].as_array().map_or(0, Vec::len);
-    let key = match &question.asked {
-        Asked::Key(key) => key.clone(),
-        Asked::Holder(who) => who.as_bytes().to_vec(),
-    };
-    session.note(reads_report::READS, "", &key, Some(listed))?;
+    session.note(ReadOf::listing(operation, "", &key, listed))?;
     Ok(page)
 }
 
@@ -124,27 +133,20 @@ fn question(arguments: &Value) -> Result<Question, String> {
 }
 
 impl<S: Storage, C: Clock> Session<S, C> {
-    /// Notes a read by the token's holder, to be written after the reply.
-    /// The refusal, if it could not be.
-    pub(super) fn note(
-        &mut self,
-        operation: &str,
-        at: &str,
-        key: &[u8],
-        listed: Option<usize>,
-    ) -> Result<(), String> {
-        let read = Read {
-            who: &self.holder.subject,
-            time: SystemClock.now_micros(),
-            at,
-            to: None,
-            operation,
-            key,
-            listed: listed.map(|listed| u32::try_from(listed).unwrap_or(u32::MAX)),
-            refused: false,
-        };
+    /// Notes `what` as read by the token's holder, to be written after
+    /// the reply. The refusal, if it could not be.
+    pub(super) fn note(&mut self, what: ReadOf<'_>) -> Result<(), String> {
+        let read = what.by(&self.holder.subject, SystemClock.now_micros());
         self.store
             .note_read(&read)
             .map_err(|error| format!("refused: {error}"))
+    }
+
+    /// `refusal`, unchanged, once `what` is noted as refused by the
+    /// token: probing leaves a trace, and the agent is told nothing more.
+    pub(super) fn denied(&mut self, what: ReadOf<'_>, refusal: String) -> String {
+        // Its failure changes nothing the agent is told.
+        let _ = self.note(what.refused());
+        refusal
     }
 }

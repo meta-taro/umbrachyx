@@ -18,6 +18,7 @@ use super::paging::{self, DiffCursor, Page};
 use super::{Session, only_if};
 use crate::capability::{self, Denied, Operation};
 use crate::log::{Edit, Storage};
+use crate::reads_report::ReadOf;
 use crate::report::{self, shown};
 use crate::store::{
     Clock, CommitRequest, MAIN_BRANCH, MAX_ONCE_LEN, Provenance, ValueChange, check_once, short,
@@ -192,22 +193,24 @@ pub(super) fn call<S: Storage, C: Clock>(
 fn get<S: Storage, C: Clock>(session: &mut Session<S, C>, arguments: &Value) -> Outcome {
     let key = text(arguments, "key")?;
     let branch = read_branch(session, arguments)?;
-    session
-        .check(Operation::Read, &branch, key)
-        .map_err(refused)?;
+    if let Err(denied) = session.check(Operation::Read, &branch, key) {
+        let what = ReadOf::key("get", &branch, key.as_bytes());
+        return Err(session.denied(what, refused(denied)));
+    }
     let (value, erased) = session.store.current(&branch, key.as_bytes());
     let answer =
         json!({"branch": branch, "key": key, "value": shown(value.as_deref()), "erased": erased});
-    session.note("get", &branch, key.as_bytes(), None)?;
+    session.note(ReadOf::key("get", &branch, key.as_bytes()))?;
     Ok(answer)
 }
 
 fn history<S: Storage, C: Clock>(session: &mut Session<S, C>, arguments: &Value) -> Outcome {
     let key = text(arguments, "key")?;
     let branch = read_branch(session, arguments)?;
-    session
-        .check(Operation::Read, &branch, key)
-        .map_err(refused)?;
+    if let Err(denied) = session.check(Operation::Read, &branch, key) {
+        let what = ReadOf::key("history", &branch, key.as_bytes());
+        return Err(session.denied(what, refused(denied)));
+    }
     if let Some(table) = session.store.table_without_history_of(key.as_bytes()) {
         return Err(format!(
             "table '{}' keeps only the latest value",
@@ -244,7 +247,7 @@ fn history<S: Storage, C: Clock>(session: &mut Session<S, C>, arguments: &Value)
         "more": next.is_some(),
         "next": next,
     });
-    session.note("history", &branch, key.as_bytes(), None)?;
+    session.note(ReadOf::key("history", &branch, key.as_bytes()))?;
     Ok(answer)
 }
 
@@ -283,7 +286,10 @@ fn diff<S: Storage, C: Clock>(session: &mut Session<S, C>, arguments: &Value) ->
             sides.push(branch);
         }
     }
-    session.reads().reaches(&sides).map_err(refused)?;
+    if let Err(denied) = session.reads().reaches(&sides) {
+        let what = ReadOf::diff("diff", from_name, to_name, 0);
+        return Err(session.denied(what, refused(denied)));
+    }
     let named_from = store.resolve(from_name).map_err(|e| e.to_string())?;
     let named_to = store.resolve(to_name).map_err(|e| e.to_string())?;
     let (from, to) = match &after {
@@ -321,8 +327,7 @@ fn diff<S: Storage, C: Clock>(session: &mut Session<S, C>, arguments: &Value) ->
         "next": next,
         "omitted_tables": omitted,
     });
-    let at = format!("{from_name}..{to_name}");
-    session.note("diff", &at, b"", Some(listed))?;
+    session.note(ReadOf::diff("diff", from_name, to_name, listed))?;
     Ok(answer)
 }
 
@@ -443,9 +448,12 @@ fn commit<S: Storage, C: Clock>(session: &mut Session<S, C>, arguments: &Value) 
         // The branch holds nothing until it is made from main, so main
         // is what a first commit is compared with.
         let compared = if exists { branch.as_str() } else { MAIN_BRANCH };
-        only_if::check_readable(session, compared, expected)?;
         // Whether the commit is made says what the key holds.
-        session.note("commit", compared, &expected.key, None)?;
+        let what = ReadOf::key("commit", compared, &expected.key);
+        if let Err(refusal) = only_if::check_readable(session, compared, expected) {
+            return Err(session.denied(what, refusal));
+        }
+        session.note(what)?;
     }
     // Before the branch is made: a commit the store would refuse must
     // leave nothing behind, not even an empty branch.
@@ -528,8 +536,11 @@ fn put<S: Storage, C: Clock>(session: &mut Session<S, C>, arguments: &Value) -> 
         // Such a key holds one value on every branch; the token is
         // asked about the branch a `get` of it would read.
         let branch = read_branch(session, &Value::Null)?;
-        only_if::check_readable(session, &branch, expected)?;
-        session.note("put", &branch, &expected.key, None)?;
+        let what = ReadOf::key("put", &branch, &expected.key);
+        if let Err(refusal) = only_if::check_readable(session, &branch, expected) {
+            return Err(session.denied(what, refusal));
+        }
+        session.note(what)?;
         only_if::require_no_history(&session.store, expected)?;
     }
     let written = edits.len();

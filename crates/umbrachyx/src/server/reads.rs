@@ -23,11 +23,15 @@ use super::event::Queued;
 use super::resp::Reply;
 use super::session::{Session, approves_everything, no_permission};
 use crate::capability::Reads;
-use crate::log::Read;
 use crate::reads_report::{self, Asked, Question};
 use crate::store::{KeptReads, SystemClock, Writer};
 
-use crate::reads_report::READS;
+use crate::reads_report::{READS, ReadOf};
+
+/// How a question about the reads is recorded: what it asked by, so that
+/// the key or the holder in it reads as what it is.
+const READS_BY_KEY: &str = "UMBRA.READS KEY";
+const READS_BY_HOLDER: &str = "UMBRA.READS HOLDER";
 
 /// What a token that may not ask is told.
 pub(super) const NOT_AN_APPROVER: &str =
@@ -42,29 +46,14 @@ pub(super) struct Recorder<'a> {
 }
 
 impl Recorder<'_> {
-    /// Notes a read by `token`'s holder, if the connection has one. A
-    /// read that cannot be recorded is answered with the refusal instead.
-    pub(super) fn note(
-        &self,
-        token: Option<&Reads<'_>>,
-        operation: &str,
-        at: &str,
-        key: &[u8],
-        listed: Option<usize>,
-    ) -> Result<(), Reply> {
+    /// Notes `what` as read by `token`'s holder, if the connection has
+    /// one. A read that cannot be recorded is answered with the refusal
+    /// instead.
+    pub(super) fn note(&self, token: Option<&Reads<'_>>, what: ReadOf<'_>) -> Result<(), Reply> {
         let Some(token) = token else {
             return Ok(());
         };
-        let read = Read {
-            who: &token.holder().subject,
-            time: now_micros(),
-            at,
-            to: None,
-            operation,
-            key,
-            listed: listed.map(|listed| u32::try_from(listed).unwrap_or(u32::MAX)),
-            refused: false,
-        };
+        let read = what.by(&token.holder().subject, now_micros());
         match self.writer.note_read(&read) {
             Ok(true) => {
                 // The thread that writes keeps the time it is due.
@@ -77,37 +66,40 @@ impl Recorder<'_> {
     }
 
     /// As [`Recorder::note`], for a session.
-    pub(super) fn note_for(
-        &self,
-        session: &Session,
-        operation: &str,
-        at: &str,
-        key: &[u8],
-        listed: Option<usize>,
-    ) -> Result<(), Reply> {
+    pub(super) fn note_for(&self, session: &Session, what: ReadOf<'_>) -> Result<(), Reply> {
         match session.token() {
-            Some((token, holder)) => {
-                let reads = Reads::new(token, holder);
-                self.note(Some(&reads), operation, at, key, listed)
-            }
+            Some((token, holder)) => self.note(Some(&Reads::new(token, holder)), what),
             None => Ok(()),
         }
     }
 
     /// `reply`, once the read it answers is noted; the refusal if it
     /// could not be.
-    pub(super) fn answered(
-        &self,
-        session: &Session,
-        operation: &str,
-        at: &str,
-        key: &[u8],
-        reply: Reply,
-    ) -> Reply {
-        match self.note_for(session, operation, at, key, None) {
+    pub(super) fn answered(&self, session: &Session, what: ReadOf<'_>, reply: Reply) -> Reply {
+        match self.note_for(session, what) {
             Ok(()) => reply,
             Err(refused) => refused,
         }
+    }
+
+    /// `refusal`, unchanged, once the read the token refused is noted as
+    /// refused: probing leaves a trace. If it cannot be noted the caller
+    /// is still told only that the token refused it.
+    pub(super) fn refused(
+        &self,
+        token: Option<&Reads<'_>>,
+        what: ReadOf<'_>,
+        refusal: Reply,
+    ) -> Reply {
+        // Its failure changes nothing the caller is told.
+        let _ = self.note(token, what.refused());
+        refusal
+    }
+
+    /// As [`Recorder::refused`], for a session.
+    pub(super) fn refused_for(&self, session: &Session, what: ReadOf<'_>, refusal: Reply) -> Reply {
+        let _ = self.note_for(session, what.refused());
+        refusal
     }
 }
 
@@ -131,10 +123,14 @@ pub(super) fn answer(
         Err(refused) => return Some(refused),
     };
     if let Some(token) = &token {
-        match approves_everything(token) {
-            Ok(true) => {}
-            Ok(false) => return Some(Reply::Error(NOT_AN_APPROVER.to_owned())),
-            Err(denied) => return Some(no_permission(denied)),
+        let refusal = match approves_everything(token) {
+            Ok(true) => None,
+            Ok(false) => Some(Reply::Error(NOT_AN_APPROVER.to_owned())),
+            Err(denied) => Some(no_permission(denied)),
+        };
+        if let Some(refusal) = refusal {
+            let what = ReadOf::key(READS, "", args.get(1).map_or(&[][..], Vec::as_slice));
+            return Some(recorder.refused(Some(token), what, refusal));
         }
     }
     let question = match question(args) {
@@ -158,11 +154,11 @@ fn asked(recorder: &Recorder<'_>, token: Option<&Reads<'_>>, question: &Question
     };
     page["waiting"] = serde_json::json!(waiting);
     let listed = page["reads"].as_array().map_or(0, Vec::len);
-    let key = match &question.asked {
-        Asked::Key(key) => key.as_slice(),
-        Asked::Holder(who) => who.as_bytes(),
+    let (operation, key) = match &question.asked {
+        Asked::Key(key) => (READS_BY_KEY, key.as_slice()),
+        Asked::Holder(who) => (READS_BY_HOLDER, who.as_bytes()),
     };
-    match recorder.note(token, READS, "", key, Some(listed)) {
+    match recorder.note(token, ReadOf::listing(operation, "", key, listed)) {
         Ok(()) => Reply::Bulk(Some(page.to_string().into_bytes())),
         Err(refused) => refused,
     }
