@@ -146,11 +146,21 @@ impl<S: Storage, C: Clock> Store<S, C> {
             return Ok(());
         }
         self.write_held_keys()?;
+        let len = crate::log::record::BATCH_OVERHEAD + self.unsynced.len;
         let held = self.take_held();
-        if let Err(error) = self.log.append(&Record::Puts(held)) {
+        // The reads answered meanwhile go with them.
+        let record = match self.with_pending_reads(Record::Puts(held), len) {
+            Ok(record) => record,
+            Err(error) => {
+                self.unsynced.is_lost = true;
+                return Err(error);
+            }
+        };
+        if let Err(error) = self.log.append(&record) {
             self.unsynced.is_lost = true;
             return Err(error.into());
         }
+        self.keep_reads_of(&record);
         Ok(())
     }
 

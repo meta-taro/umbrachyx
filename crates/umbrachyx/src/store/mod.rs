@@ -55,6 +55,7 @@ mod latest;
 mod merge;
 mod once;
 mod plain;
+mod reads;
 mod replica;
 mod replicas;
 mod seal;
@@ -75,6 +76,7 @@ pub use committer::{Committer, HeldEarly, Pending, PendingPut, Reader, Writer};
 pub use inspect::{Inspect, Review, Walk};
 pub use merge::{Conflict, Merged, Reverted, ValueChange};
 pub use once::{MAX_ONCE_LEN, check as check_once};
+pub use reads::{KeptReads, MAX_PENDING_READS_LEN, READS_SYNC_WITHIN};
 pub use view::View;
 
 /// How many cells wait beside a tree while a log is replayed: the store
@@ -426,6 +428,10 @@ pub enum StoreError {
     /// A `once` must be 1 to [`MAX_ONCE_LEN`] visible ASCII characters;
     /// this says what is wrong with the one given.
     BadOnce(&'static str),
+    /// A read made under a token could not be recorded, so it was not
+    /// answered: the log takes no more records, or holds as many reads
+    /// ahead of it as it may.
+    ReadNotRecorded,
 }
 
 /// Why a branch has no change waiting at a head.
@@ -554,6 +560,10 @@ impl fmt::Display for StoreError {
             }
             Self::OnceReused => write!(f, "`once` was already used for a different write"),
             Self::BadOnce(why) => write!(f, "`once` {why}; nothing was written"),
+            Self::ReadNotRecorded => write!(
+                f,
+                "the read was not answered: its record could not be written to the log"
+            ),
         }
     }
 }
@@ -610,6 +620,10 @@ pub struct Store<S: Storage, C: Clock> {
     /// Each writer's `once`s and the commits they name, found again in
     /// the log when it is opened.
     onces: once::Onces,
+    /// Reads answered under a token whose records the log does not hold
+    /// yet, and the ones it holds.
+    pending_reads: crate::log::ReadBatch,
+    kept_reads: reads::KeptReads,
 }
 
 impl<S: Storage, C: Clock> Store<S, C> {
@@ -724,6 +738,8 @@ impl<S: Storage, C: Clock> Store<S, C> {
             current_only,
             cells_wait: CELLS_WAIT_TO_OPEN,
             onces: once::Onces::default(),
+            pending_reads: crate::log::ReadBatch::default(),
+            kept_reads: reads::KeptReads::default(),
         };
         let mut replayed = Vec::new();
         for record in records {
@@ -1054,6 +1070,8 @@ impl<S: Storage, C: Clock> Store<S, C> {
         if self.unsynced.len + len > MAX_PAYLOAD_LEN {
             self.sync_puts()?;
         }
+        // What the record comes to with them.
+        let len = len + self.unsynced.len;
         // Already applied when they were answered.
         let held = self.take_held();
         let applied_before = held.len();
@@ -1066,13 +1084,25 @@ impl<S: Storage, C: Clock> Store<S, C> {
             (0, false) => Record::Puts(puts),
             (_, false) => Record::Batch { commits, puts },
         };
-        if let Err(error) = self.log.append(&record) {
-            // The puts it carried were answered, and are now nowhere
-            // but in memory.
-            self.unsynced.is_lost |= applied_before > 0;
-            return Err(error.into());
-        }
-        match &record {
+        // The reads answered before it go in its frame.
+        let carried = self.with_pending_reads(record, len).and_then(|record| {
+            match self.log.append(&record) {
+                Ok(()) => Ok(record),
+                Err(error) => Err(error.into()),
+            }
+        });
+        let record = match carried {
+            Ok(record) => record,
+            Err(error) => {
+                // The puts it carried were answered, and are now nowhere
+                // but in memory.
+                self.unsynced.is_lost |= applied_before > 0;
+                return Err(error);
+            }
+        };
+        self.keep_reads_of(&record);
+        let record = record.without_reads().expect("a write is not reads alone");
+        match record {
             Record::Puts(puts) => {
                 self.apply_puts(&puts[applied_before..]);
                 Ok(Vec::new())
@@ -1082,7 +1112,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
                 self.apply_puts(&puts[applied_before..]);
                 ids
             }
-            _ => self.apply(&record),
+            _ => self.apply(record),
         }
     }
 
@@ -1529,8 +1559,16 @@ impl<S: Storage, C: Clock> Store<S, C> {
                 self.apply_puts(puts);
                 ids
             }
-            Record::Reads(_) => Ok(Vec::new()),
-            Record::WithReads { record, .. } => self.apply(record),
+            Record::Reads(_) => {
+                self.keep_reads_of(record);
+                Ok(Vec::new())
+            }
+            Record::WithReads {
+                record: written, ..
+            } => {
+                self.keep_reads_of(record);
+                self.apply(written)
+            }
             Record::Table(table) => {
                 self.tables
                     .declare(&table.name, table.engine)

@@ -91,7 +91,7 @@ impl ReadBatch {
     }
 
     /// The encoded reads, for a record.
-    pub(super) fn bytes(&self) -> &[u8] {
+    pub(crate) fn bytes(&self) -> &[u8] {
         &self.bytes
     }
 
