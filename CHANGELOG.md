@@ -11,8 +11,11 @@
   alone within 100 ms: a crash can lose only read records not yet
   synced. A read whose record cannot be kept is refused. Reads without
   a token are not recorded, and a `GET` without one costs what it did;
-  one under a token costs about 9% more, and writes carry the bytes of
-  the reads they hold. `UMBRA.READS KEY <key> | HOLDER <holder>` and the
+  one under a token costs about 9% more. Writes carry the reads noted
+  before them, and reads are synced alone only once the oldest has
+  waited 100 ms, so with a token reading 100,000 times a second a
+  `SET`'s answer took what it did, and at 1.3 million a second its 99th
+  percentile half a millisecond more. `UMBRA.READS KEY <key> | HOLDER <holder>` and the
   MCP `reads` tool say who read what, to a token that may approve every
   key and to no other. Compaction, replicas, backups and the export keep
   them. A run of reads names its holder, branch and operation once:

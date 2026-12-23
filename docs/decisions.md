@@ -1833,7 +1833,8 @@ is.
   and written in the frame of the next record written for a commit or a
   put, so one sync makes both durable and a crash keeps both or neither.
   When nothing is written, the server's thread that writes syncs them
-  alone within `READS_SYNC_WITHIN`, 100 ms of the first one waiting; the
+  alone once the oldest of them has waited `READS_SYNC_WITHIN`, 100 ms
+  (while writes come, each carries them, and none waits that long); the
   MCP session syncs them after each reply is sent. **A crash can lose
   the reads of the last 100 ms that no write carried, and nothing else**:
   never a write, and never a read whose record was synced. A read whose
@@ -1880,31 +1881,48 @@ is.
   memory and read older ones from the log when they are asked about.
 - **Measured** (2026-12-23, a laptop with an Apple M4, 10 cores, macOS
   26, the log on its internal SSD; `cargo run --release --example
-  read_record_cost`, seven runs each of this build and the one before:
-  three with the reader as fast as it can, two at each pace; `GET`s
-  pipelined 100 at a time over the loopback, each `SET` waiting for its
-  answer; ranges are the lowest and highest run):
+  read_record_cost`, the build before reads were recorded against each
+  try, run in turn, three runs each; `GET`s pipelined 100 at a time over
+  the loopback, each `SET` waiting for its answer; ranges are the lowest
+  and highest run). Three tries, each kept for the next:
 
-  | | Before | After |
-  |---|---|---|
-  | `GET` without `AUTH` | 1.44 to 1.60 M/s | 1.31 to 1.60 M/s |
-  | `GET` under a token | 1.46 to 1.52 M/s | 1.34 to 1.43 M/s |
-  | `SET` answered, nothing reading (p50 / p99) | 4.0 / 5.5 to 6.6 ms | 4.0 / 5.4 to 6.8 ms |
-  | `SET` answered, a token reading 10,000 GETs/s | 4.0 / 5.6 to 7.1 ms | 4.1 / 5.2 to 6.0 ms |
-  | `SET` answered, a token reading 100,000 GETs/s | 4.1 / 5.6 to 7.1 ms | 4.1 / 8.4 to 8.9 ms |
-  | `SET` answered, a token reading as fast as it can (about 1.4 M/s) | 4.0 / 5.6 to 6.0 ms | 5.1 / 11.2 to 11.8 ms |
+  | | Before | 1: every read names all | 2: runs named once | 3: and synced alone only when old |
+  |---|---|---|---|---|
+  | `GET` without `AUTH` | 1.42 to 1.60 M/s | 1.31 to 1.60 M/s | 1.41 to 1.51 M/s | 1.44 to 1.55 M/s |
+  | `GET` under a token | 1.42 to 1.52 M/s | 1.34 to 1.43 M/s | 1.31 to 1.37 M/s | 1.30 to 1.35 M/s |
+  | `SET`, nothing reading (p50 / p99) | 4.0 to 4.1 / 5.1 to 6.6 ms | 4.0 / 5.4 to 6.8 ms | 4.1 / 5.6 to 6.0 ms | 4.1 / 5.3 to 7.2 ms |
+  | `SET`, a token reading 100,000 GETs/s | 4.1 / 5.5 to 7.1 ms | 4.1 / 8.4 to 8.9 ms | 4.1 / 8.5 to 8.8 ms | 4.1 / 5.4 to 5.8 ms |
+  | `SET`, a token reading as fast as it can (about 1.3 M/s) | 4.0 / 5.2 to 6.0 ms | 5.1 / 11.2 to 11.8 ms | 4.0 / 8.5 to 8.7 ms | 4.0 / 5.8 to 6.4 ms |
 
-  A `GET` without a token is where it was, within the spread of runs
-  (medians of seven runs each, 1.49 and 1.43 M/s). A `GET` under a token
-  costs about 9% more (medians 1.50 and 1.36 M/s): the time, the copy
-  of its fields and a lock no sync holds. **The writes pay for the bytes
-  of the reads they carry**: at 10,000 recorded reads a second nothing
-  shows; at 100,000 a write's 99th percentile is half as long again; at
-  1.4 million, about 70 MB of records a second, a write takes a quarter
-  longer and its 99th percentile doubles. Leaving the reads out of the
-  writes' frames and syncing them alone every 100 ms was tried: the
-  median came back to 4.0 ms, and the 99th percentile went to 21 ms, a
-  write now and then waiting behind several megabytes of reads.
+  - **1, every read naming its holder, branch and operation** (66 bytes
+    a `GET`): a write carrying 1.3 million reads a second, about 85 MB
+    of records, took a quarter longer, and the 99th percentile of a
+    write doubled at that rate and was half as long again at 100,000.
+  - **2, a run of reads naming those once** (30 bytes a `GET`): the
+    median came back to where it was at every rate, and the 99th
+    percentile came down at full rate, but stood at 8.5 to 8.8 ms
+    whatever the rate. It did not follow the bytes. The thread that
+    writes synced the reads alone whenever some had waited since its
+    last look 100 ms before, and with reads coming all the time some
+    always had: ten times a second a write came while the disk took
+    that sync, and waited for it, about one write in 25.
+  - **3, the reads synced alone only once the oldest of them has waited
+    100 ms**: while writes come, each carries the reads noted before
+    it, the oldest waiting is a few milliseconds old, and nothing is
+    synced alone. The 99th percentile at 100,000 recorded reads a second
+    is within the spread of writes with nothing reading, and at full
+    rate half a millisecond above the build before.
+  - **A cap on the reads one write's frame carries was not built.** It
+    was to be tried if, with runs named once, a write's 99th percentile
+    at 100,000 reads a second stayed more than a fifth above the writes
+    with nothing reading. It did, but the cause was the sync of reads
+    alone, not the bytes a frame carried, and the cap would have sent
+    more reads to be synced alone: leaving every read out of the
+    writes' frames, tried with the first build, took the 99th percentile
+    to 21 ms. With the third try the condition no longer holds.
+  - A `GET` without a token is where it was. A `GET` under a token costs
+    about 9% more (medians 1.46 and 1.34 M/s): the time, copying its
+    fields, and a lock no sync holds.
 - Not taken:
   - **Syncing a read's record before answering it.** Every recorded read
     would wait for a sync, about 4 ms here, where it takes well under a

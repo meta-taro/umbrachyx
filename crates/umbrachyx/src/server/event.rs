@@ -187,7 +187,7 @@ pub(super) fn spawn_writer(
                     wake();
                 }
                 due = sync_when_due(&writer, due, sync_every);
-                reads_due = sync_reads_when_due(&writer, reads_due);
+                reads_due = sync_reads_when_due(&writer);
             }
         })
         .map(drop)
@@ -232,27 +232,26 @@ fn earliest(first: Option<Instant>, second: Option<Instant>) -> Option<Instant> 
     }
 }
 
-/// Writes the records of reads answered under a token once `due` has
-/// come, unless a group written meanwhile carried them, and returns when
-/// the ones still waiting must be written. A failure is said and the
-/// server goes on: the log then takes no more records, so every read
-/// under a token is refused from then on rather than answered unrecorded.
-fn sync_reads_when_due(writer: &Writer, due: Option<Instant>) -> Option<Instant> {
-    if !writer.has_pending_reads() {
-        return None;
-    }
-    let due = due.unwrap_or_else(|| Instant::now() + READS_SYNC_WITHIN);
+/// Writes the records of reads answered under a token once the oldest
+/// of them has waited [`READS_SYNC_WITHIN`], and returns when the next
+/// must be. While writes come, each carries the reads noted before it,
+/// so the oldest waiting is never that old and nothing is synced alone:
+/// a sync of reads alone holds up every write that comes during it. A
+/// failure is said and the server goes on: the log then takes no more
+/// records, so every read under a token is refused from then on rather
+/// than answered unrecorded.
+fn sync_reads_when_due(writer: &Writer) -> Option<Instant> {
+    let due = writer.oldest_pending_read()? + READS_SYNC_WITHIN;
     if Instant::now() < due {
         return Some(due);
     }
-    let started = Instant::now();
     match writer.sync_reads() {
         Ok(()) | Err(crate::store::StoreError::Stopped) => {}
         Err(error) => eprintln!("umbrachyx: reads could not be recorded: {error}"),
     }
     writer
-        .has_pending_reads()
-        .then(|| started + READS_SYNC_WITHIN)
+        .oldest_pending_read()
+        .map(|oldest| oldest + READS_SYNC_WITHIN)
 }
 
 /// Ends the process: writes were answered that the disk refused, so

@@ -136,6 +136,8 @@ trait Engine: Send + Sync {
     fn note_read(&self, read: &Read<'_>) -> Result<bool, StoreError>;
     /// Whether reads were answered whose records the log does not hold.
     fn has_pending_reads(&self) -> bool;
+    /// See [`Writer::oldest_pending_read`].
+    fn oldest_pending_read(&self) -> Option<Instant>;
     /// Writes the queue, then the reads the log does not hold yet. The
     /// caller holds the turn.
     fn sync_reads(&self) -> Result<(), StoreError>;
@@ -185,12 +187,21 @@ struct Core<S: Storage, C: Clock> {
     /// Reads answered under a token by the threads that serve, held here
     /// so that noting one never waits for the store, which is held for as
     /// long as a sync takes. Moved to the store before it writes.
-    reads: Mutex<ReadBatch>,
+    reads: Mutex<Noted>,
     /// Whether the store holds reads the log does not, as of the last
     /// write.
     store_has_reads: AtomicBool,
+    /// When the oldest of the reads the store holds was noted.
+    store_reads_since: Mutex<Option<Instant>>,
     /// Whether the log takes no more records, so no read can be recorded.
     refuses_reads: AtomicBool,
+}
+
+/// Reads noted by the threads that serve, and when the oldest was.
+#[derive(Default)]
+struct Noted {
+    reads: ReadBatch,
+    since: Option<Instant>,
 }
 
 impl<S: Storage, C: Clock> Core<S, C> {
@@ -413,13 +424,34 @@ impl<S: Storage, C: Clock> Core<S, C> {
     /// Moves the reads noted so far to the store, to go with what it
     /// writes next. The caller holds the store.
     fn move_reads(&self, store: &mut Store<S, C>) {
-        store.hold_answered_reads(&mut lock(&self.reads));
+        let mut noted = lock(&self.reads);
+        if let Some(since) = noted.since.take() {
+            lock(&self.store_reads_since).get_or_insert(since);
+        }
+        store.hold_answered_reads(&mut noted.reads);
+    }
+
+    /// When the oldest read the log does not hold was noted.
+    fn oldest_pending_read(&self) -> Option<Instant> {
+        let noted = lock(&self.reads).since;
+        let held = if self.store_has_reads.load(Ordering::Acquire) {
+            *lock(&self.store_reads_since)
+        } else {
+            None
+        };
+        match (noted, held) {
+            (Some(noted), Some(held)) => Some(noted.min(held)),
+            (noted, held) => noted.or(held),
+        }
     }
 
     fn note_unsynced(&self, store: &Store<S, C>) {
         self.note_records(store);
-        self.store_has_reads
-            .store(store.has_pending_reads(), Ordering::Release);
+        let has_reads = store.has_pending_reads();
+        if !has_reads {
+            *lock(&self.store_reads_since) = None;
+        }
+        self.store_has_reads.store(has_reads, Ordering::Release);
         self.refuses_reads
             .store(store.refuses_records(), Ordering::Release);
         self.has_unsynced_puts
@@ -476,14 +508,17 @@ impl<S: Storage, C: Clock> Core<S, C> {
         if self.refuses_reads.load(Ordering::Acquire) {
             return Err(StoreError::ReadNotRecorded);
         }
-        let mut reads = lock(&self.reads);
-        if reads.byte_len() >= super::MAX_PENDING_READS_LEN {
+        let mut noted = lock(&self.reads);
+        if noted.reads.byte_len() >= super::MAX_PENDING_READS_LEN {
             return Err(StoreError::ReadNotRecorded);
         }
         // The first since the reads were last moved to the store: whoever
         // moved them may not be the thread that keeps the time.
-        let is_first = reads.is_empty();
-        reads.push(read);
+        let is_first = noted.reads.is_empty();
+        if is_first {
+            noted.since = Some(Instant::now());
+        }
+        noted.reads.push(read);
         Ok(is_first)
     }
 
@@ -662,7 +697,11 @@ where
     }
 
     fn has_pending_reads(&self) -> bool {
-        self.store_has_reads.load(Ordering::Acquire) || !lock(&self.reads).is_empty()
+        self.store_has_reads.load(Ordering::Acquire) || !lock(&self.reads).reads.is_empty()
+    }
+
+    fn oldest_pending_read(&self) -> Option<Instant> {
+        Core::oldest_pending_read(self)
     }
 
     fn sync_reads(&self) -> Result<(), StoreError> {
@@ -765,8 +804,9 @@ where
                 aside: Mutex::new(None),
                 is_aside_open: AtomicBool::new(false),
                 tree: OnceLock::new(),
-                reads: Mutex::new(ReadBatch::default()),
+                reads: Mutex::new(Noted::default()),
                 store_has_reads: AtomicBool::new(false),
+                store_reads_since: Mutex::new(None),
                 refuses_reads: AtomicBool::new(false),
             }),
         }
@@ -997,6 +1037,14 @@ impl Writer {
     /// Whether reads were answered whose records the log does not hold.
     pub fn has_pending_reads(&self) -> bool {
         self.engine.has_pending_reads()
+    }
+
+    /// When the oldest read whose record the log does not hold was
+    /// noted, as near as a group handing reads to the store tells: a
+    /// read is never older than this says. `None` if every read is in
+    /// the log.
+    pub fn oldest_pending_read(&self) -> Option<Instant> {
+        self.engine.oldest_pending_read()
     }
 
     /// Writes everything queued, then the reads noted and not yet in the

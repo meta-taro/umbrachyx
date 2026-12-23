@@ -161,6 +161,32 @@ fn a_committer_carries_the_reads_noted_with_the_next_group() {
     );
 }
 
+/// The thread that writes syncs reads alone only once the oldest waiting
+/// has waited its time: while writes carry them, none is ever that old.
+#[test]
+fn the_oldest_read_waiting_is_the_first_noted_since_a_write_carried_them() {
+    let dir = TempDir::new("oldest");
+    let committer = Committer::start(open(&dir.log()));
+    let writer = committer.writer();
+    assert_eq!(writer.oldest_pending_read(), None);
+    let before = std::time::Instant::now();
+
+    writer.note_read(&read("player/1/gems")).expect("noted");
+    writer.note_read(&read("player/2/gems")).expect("noted");
+    let first = writer.oldest_pending_read().expect("one waits");
+    writer
+        .commit(MAIN_BRANCH, gems("10"), by("ops"))
+        .expect("commits");
+    let carried = writer.oldest_pending_read();
+    writer.note_read(&read("player/3/gems")).expect("noted");
+    let next = writer.oldest_pending_read().expect("one waits");
+
+    assert!(first >= before);
+    assert_eq!(carried, None, "the write carried them");
+    assert!(next >= first);
+    drop(committer.stop());
+}
+
 #[test]
 fn stopping_a_committer_writes_the_reads_it_holds() {
     let dir = TempDir::new("stop");
