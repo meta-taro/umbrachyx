@@ -1805,6 +1805,122 @@ checker to hold the shared secret that mints tokens.
     empty right after a restart, which is when resends come: the server
     that died before answering is the reason the writer sends again.
 
+## Reads are recorded
+
+An agent that reads more than its task needs leaks it, and nothing so far
+said what it read: commits record who wrote, never who looked. Now every
+read made under a capability token is a record in the log, as a write
+is.
+
+- **What is recorded: who, when, where, how, and which key; never the
+  value.** The token's holder (as the token names it, never anything the
+  client sends), the time in microseconds, the branch read or the
+  revisions a diff compared (`from..to`), the command or tool, and the
+  key. A listing records what it asked (a `SCAN` pattern, where a walk of
+  cells began, nothing for a diff or a log) and how many keys or rows it
+  returned, not the keys: a page of a thousand cells would be a thousand
+  records. A read refused before anything was looked at is not recorded.
+- **Only reads under a token.** An MCP session always holds one; a Redis
+  connection holds one once it sent `AUTH`. A connection without `AUTH`
+  has no holder to record, and its `GET` only asks whether the session
+  holds a token. Over Redis these are recorded: `GET`, `TYPE`, `TTL`, a
+  `SET` whose condition (`NX`, `XX`, `IFEQ`, `GET`) reads the key, `SCAN`,
+  and `UMBRA.BRANCHES`, `UMBRA.TABLES`, `UMBRA.CELLS`, `UMBRA.HISTORY`,
+  `UMBRA.LOG`, `UMBRA.DIFF`; over MCP, `get`, `history`, `diff`, and the
+  `only_if` of `commit` and `put`. `UMBRA.PENDING` and `UMBRA.DECISIONS`
+  are not recorded yet.
+- **A read is answered without waiting for its record.** The record is
+  noted (copied into a buffer no sync holds) before the answer goes out,
+  and written in the frame of the next record written for a commit or a
+  put, so one sync makes both durable and a crash keeps both or neither.
+  When nothing is written, the server's thread that writes syncs them
+  alone within `READS_SYNC_WITHIN`, 100 ms of the first one waiting; the
+  MCP session syncs them after each reply is sent. **A crash can lose
+  the reads of the last 100 ms that no write carried, and nothing else**:
+  never a write, and never a read whose record was synced. A read whose
+  record cannot be kept, because the log takes no more records or 16 MiB
+  of reads wait for it, is refused instead of answered unrecorded.
+- **A new kind of record, the format version unchanged.** Reads alone
+  are kind 9; reads with the record written with them, kind 10, the
+  reads first. No layout of a record that existed changes, and a log
+  without reads is written byte for byte as before, so logs written
+  before open as they did. A log that holds reads cannot be opened by an
+  earlier version, which reports the frame as damage and refuses to open
+  rather than drop it; a replica must run this version before its
+  primary records reads.
+- **Asking who read what**: `UMBRA.READS KEY <key> | HOLDER <holder>
+  [SINCE <time_us>] [AFTER <n>] [LIMIT <n>]` over Redis, the `reads`
+  tool over MCP, the same answer: the reads oldest first, numbered in log
+  order, a page at a time, `next` to send back as `AFTER`. A key's page
+  includes every listing that could have returned it, so it says who may
+  have seen the key, never less. Only a token that may approve every key
+  (its key prefix is empty and it may approve on `main`; approving is not
+  held to columns) asks; any other token is refused in fixed words, the
+  same whatever it asks. A Redis connection without `AUTH` is answered,
+  unless the server requires authentication, since it reads everything
+  already. Every read noted before the question is synced first, and the
+  question is itself recorded under its asker.
+- **The rest of the store treats them as records.** Compaction keeps
+  every read, whatever it was written with (they are not puts).
+  Replicas receive them as any record and keep them; backups copy them;
+  the export prints a `read` line for each. Erasing a subject leaves its
+  key names in read records, as it leaves them in commits.
+- **Kept in memory, as commits are.** Every read the log holds is kept
+  encoded as the log holds it, about 70 bytes for a `GET` of a 16-byte
+  key by a holder with an 11-byte name, plus 8 for its place.
+- **Measured** (2026-12-23, a laptop with an Apple M4, 10 cores, macOS
+  26, the log on its internal SSD; `cargo run --release --example
+  read_record_cost`, seven runs each of this build and the one before:
+  three with the reader as fast as it can, two at each pace; `GET`s
+  pipelined 100 at a time over the loopback, each `SET` waiting for its
+  answer; ranges are the lowest and highest run):
+
+  | | Before | After |
+  |---|---|---|
+  | `GET` without `AUTH` | 1.44 to 1.60 M/s | 1.31 to 1.60 M/s |
+  | `GET` under a token | 1.46 to 1.52 M/s | 1.34 to 1.43 M/s |
+  | `SET` answered, nothing reading (p50 / p99) | 4.0 / 5.5 to 6.6 ms | 4.0 / 5.4 to 6.8 ms |
+  | `SET` answered, a token reading 10,000 GETs/s | 4.0 / 5.6 to 7.1 ms | 4.1 / 5.2 to 6.0 ms |
+  | `SET` answered, a token reading 100,000 GETs/s | 4.1 / 5.6 to 7.1 ms | 4.1 / 8.4 to 8.9 ms |
+  | `SET` answered, a token reading as fast as it can (about 1.4 M/s) | 4.0 / 5.6 to 6.0 ms | 5.1 / 11.2 to 11.8 ms |
+
+  A `GET` without a token is where it was, within the spread of runs
+  (medians of seven runs each, 1.49 and 1.43 M/s). A `GET` under a token
+  costs about 9% more (medians 1.50 and 1.36 M/s): the time, the copy
+  of its fields and a lock no sync holds. **The writes pay for the bytes
+  of the reads they carry**: at 10,000 recorded reads a second nothing
+  shows; at 100,000 a write's 99th percentile is half as long again; at
+  1.4 million, about 70 MB of records a second, a write takes a quarter
+  longer and its 99th percentile doubles. Leaving the reads out of the
+  writes' frames and syncing them alone every 100 ms was tried: the
+  median came back to 4.0 ms, and the 99th percentile went to 21 ms, a
+  write now and then waiting behind several megabytes of reads.
+- Not taken:
+  - **Syncing a read's record before answering it.** Every recorded read
+    would wait for a sync, about 4 ms here, where it takes well under a
+    microsecond in memory: a connection that waits for each answer
+    would read about 250 times a second instead of tens of thousands,
+    and every read would wait behind the writes' syncs too. Losing the last 100 ms of read records
+    in a crash is the price of not doing that.
+  - **A log of reads of its own**, a second file. Two logs have no order
+    between them, so a crash could keep a write without the reads made
+    before it, and replicas, backups and compaction would each need a
+    second stream to carry.
+  - **The keys a listing returned.** A page of a thousand cells would be
+    a thousand records; the count, with what was asked, says how much
+    was seen and lets a key's question find the listing.
+- **Not yet**: reads on a replica, which writes nothing of its own, are
+  not recorded, so a token's reads there leave no trace, and one that
+  holds current values only keeps none of its primary's either, and
+  answers `UMBRA.READS` with an empty page; a read record
+  repeats its holder, branch and operation, where a run of them could
+  name each once.
+- **Stop if** recording costs a `GET` under a token more than a quarter,
+  a write's median more than a tenth at 100,000 recorded reads a second,
+  or a crash test finds a synced read missing; or if the reads kept in
+  memory pass what the commits kept take, in a store that is read far
+  more than written.
+
 ## Erasing a subject
 
 Values are encrypted under a key per subject, so that destroying the key

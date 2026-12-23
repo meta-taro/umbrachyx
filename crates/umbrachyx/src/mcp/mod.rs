@@ -5,7 +5,9 @@
 //! The session holds one capability token, given when it starts, and checks
 //! it on every tool call before anything is read or written. Who the agent
 //! is and the branch its writes go to come from the token, never from the
-//! agent's requests. Only `initialize`, `ping`, `tools/list` and
+//! agent's requests. Every read a tool answers is recorded in the log
+//! under the token's holder (see `reads`). Only `initialize`, `ping`,
+//! `tools/list` and
 //! `tools/call` are served.
 
 mod about;

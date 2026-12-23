@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **Reads are recorded.** Every read made under a capability token (an
+  MCP session, or a Redis connection that sent `AUTH`) is a record in
+  the log: the token's holder, the time, the branch or revisions, the
+  command or tool, and the key, or for a listing what it asked and how
+  many keys it returned; never a value. A read is answered without
+  waiting for its record, which goes to disk with the next write, or
+  alone within 100 ms: a crash can lose only read records not yet
+  synced. A read whose record cannot be kept is refused. Reads without
+  a token are not recorded, and a `GET` without one costs what it did;
+  one under a token costs about 9% more, and writes carry the bytes of
+  the reads they hold. `UMBRA.READS KEY <key> | HOLDER <holder>` and the
+  MCP `reads` tool say who read what, to a token that may approve every
+  key and to no other. Compaction, replicas, backups and the export keep
+  them. The log format stays version 4, and older logs open as before;
+  a log holding reads cannot be opened by an earlier version.
+  `docs/agents.md`; `docs/decisions.md`, "Reads are recorded".
 - **The same write sent twice counts once.** The MCP `commit` tool takes
   an optional `once`, and `SET` takes `ONCE id`: a name the writer
   chooses per write, such as a UUID. Sent again by the same writer, after

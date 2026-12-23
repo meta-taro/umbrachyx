@@ -16,7 +16,10 @@
 //! A connection that sent `AUTH` reads what its token may read: every
 //! read asks the token, key by key, as the MCP session does. Without
 //! `AUTH` a connection reads everything and its writes are taken, unless
-//! the server requires authentication, which refuses both. Nothing on a
+//! the server requires authentication, which refuses both. Every read a
+//! token is answered is recorded in the log under its holder, and
+//! `UMBRA.READS` tells a token that may approve every key who read what
+//! (see `reads`). Nothing on a
 //! connection is encrypted, so a server should listen only on this
 //! machine, or where the network itself decides who reaches the port.
 //!
