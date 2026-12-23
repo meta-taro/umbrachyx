@@ -25,7 +25,7 @@ use super::session::{Session, approves_everything, no_permission};
 use crate::capability::Reads;
 use crate::log::Read;
 use crate::reads_report::{self, Asked, Question};
-use crate::store::{SystemClock, Writer};
+use crate::store::{KeptReads, SystemClock, Writer};
 
 use crate::reads_report::READS;
 
@@ -37,6 +37,8 @@ pub(super) const NOT_AN_APPROVER: &str =
 pub(super) struct Recorder<'a> {
     pub(super) writer: &'a Writer,
     pub(super) queued: &'a Queued,
+    /// The reads the log holds, asked without the store.
+    pub(super) reads: &'a KeptReads,
 }
 
 impl Recorder<'_> {
@@ -145,17 +147,16 @@ pub(super) fn answer(
 /// Every read answered before the question is in the log first, so the
 /// answer holds them.
 fn asked(recorder: &Recorder<'_>, token: Option<&Reads<'_>>, question: &Question) -> Reply {
-    let writer = recorder.writer;
-    if let Err(error) = writer.sync_reads() {
-        return Reply::Error(format!("ERR {error}"));
-    }
-    let page = reads_report::page(question, |from, room| {
-        writer.ask(|store| reads_report::look(store.reads(), question, from, room))
-    });
-    let page = match page {
+    // Asked on the serving thread, so it neither waits for a sync nor
+    // takes the store: reads noted and not yet in the log, at most
+    // `READS_SYNC_WITHIN` old, are not listed yet, and `waiting` says
+    // that some are.
+    let waiting = recorder.writer.has_pending_reads();
+    let mut page = match reads_report::page(question, recorder.reads) {
         Ok(page) => page,
         Err(error) => return Reply::Error(format!("ERR {error}")),
     };
+    page["waiting"] = serde_json::json!(waiting);
     let listed = page["reads"].as_array().map_or(0, Vec::len);
     let key = match &question.asked {
         Asked::Key(key) => key.as_slice(),

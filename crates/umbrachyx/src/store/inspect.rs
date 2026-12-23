@@ -68,7 +68,7 @@ pub trait Inspect {
     /// [`Store::decisions`].
     fn decisions(&self, limit: usize) -> Vec<Decision>;
     /// [`Store::reads`].
-    fn reads(&self) -> &KeptReads;
+    fn reads(&self) -> KeptReads;
 }
 
 /// What a person decides about a change waiting ([`Store::approve`],
@@ -357,7 +357,7 @@ impl<S: Storage, C: Clock> Inspect for Store<S, C> {
         Store::decisions(self, limit).into_iter().cloned().collect()
     }
 
-    fn reads(&self) -> &KeptReads {
+    fn reads(&self) -> KeptReads {
         Store::reads(self)
     }
 }

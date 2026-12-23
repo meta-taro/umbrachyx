@@ -7,6 +7,7 @@
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub trait Storage {
@@ -52,6 +53,13 @@ pub trait Storage {
     fn replace(&mut self, bytes: &[u8]) -> io::Result<()> {
         let _ = bytes;
         Err(io::ErrorKind::Unsupported.into())
+    }
+    /// Something that reads the log's file and its base beside this
+    /// storage, without it: for reads kept on disk, asked about while the
+    /// store writes. `None` for a storage that cannot be read so, whose
+    /// store then keeps every read in memory.
+    fn reader(&self) -> Option<Arc<dyn LogReader>> {
+        None
     }
     /// What a new log is named by: sixteen bytes no other log has, and the
     /// time in microseconds since the Unix epoch. Asked once, when a log
@@ -231,7 +239,50 @@ fn write_then_rename(path: &Path, to: &Path, bytes: &[u8]) -> io::Result<()> {
     sync_parent_dir(to)
 }
 
+/// Reads a log's file and its bases through handles of its own, opened
+/// for each read: what was written and synced stays where it is, as the
+/// log only appends.
+pub trait LogReader: Send + Sync {
+    /// The `len` bytes of the log's file from `offset` on.
+    fn read_at(&self, offset: u64, len: usize) -> io::Result<Vec<u8>>;
+    /// The base for the first `records` records, if there is one.
+    fn read_base(&self, records: u64) -> io::Result<Option<Vec<u8>>>;
+}
+
+/// A [`LogReader`] for a log kept in a file.
+struct FileReader {
+    path: PathBuf,
+    bases: PathBuf,
+}
+
+impl LogReader for FileReader {
+    fn read_at(&self, offset: u64, len: usize) -> io::Result<Vec<u8>> {
+        let mut file = File::open(&self.path)?;
+        let mut bytes = vec![0; len];
+        file.seek(SeekFrom::Start(offset))?;
+        file.read_exact(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    fn read_base(&self, records: u64) -> io::Result<Option<Vec<u8>>> {
+        let mut name = self.bases.file_name().unwrap_or_default().to_os_string();
+        name.push(format!(".base-{records}"));
+        match std::fs::read(self.bases.with_file_name(name)) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+}
+
 impl Storage for FileStorage {
+    fn reader(&self) -> Option<Arc<dyn LogReader>> {
+        Some(Arc::new(FileReader {
+            path: self.path.clone(),
+            bases: self.path.clone(),
+        }))
+    }
+
     fn read_base(&mut self, records: u64) -> io::Result<Option<Vec<u8>>> {
         match std::fs::read(self.base_path(records)) {
             Ok(bytes) => Ok(Some(bytes)),

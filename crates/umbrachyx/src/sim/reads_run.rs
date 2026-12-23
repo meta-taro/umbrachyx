@@ -290,11 +290,11 @@ impl Write {
 
 /// The key of every read the store keeps, in order.
 fn kept(store: &SimStore) -> Vec<Vec<u8>> {
-    let reads = store.reads();
-    (0..reads.len())
-        .filter_map(|number| reads.get(number))
-        .map(|read| read.key.to_vec())
-        .collect()
+    store
+        .reads()
+        .all()
+        .map(|reads| reads.into_iter().map(|read| read.key).collect())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

@@ -77,10 +77,7 @@ fn reads<S: Storage, C: Clock>(session: &mut Session<S, C>, arguments: &Value) -
     // The reads answered before are in the log first, so the answer
     // holds them.
     session.store.sync_reads().map_err(|e| e.to_string())?;
-    let store = &session.store;
-    let page = reads_report::page(&question, |from, room| {
-        Ok::<_, String>(reads_report::look(store.reads(), &question, from, room))
-    })?;
+    let page = reads_report::page(&question, &session.store.reads()).map_err(|e| e.to_string())?;
     let listed = page["reads"].as_array().map_or(0, Vec::len);
     let key = match &question.asked {
         Asked::Key(key) => key.clone(),

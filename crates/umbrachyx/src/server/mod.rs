@@ -54,7 +54,9 @@ use std::time::Duration;
 use biscuit_auth::PublicKey;
 
 use crate::log::Edit;
-use crate::store::{CommitRequest, MAIN_BRANCH, Pending, PendingPut, Reader, StoreError, Writer};
+use crate::store::{
+    CommitRequest, KeptReads, MAIN_BRANCH, Pending, PendingPut, Reader, StoreError, Writer,
+};
 
 mod backups;
 mod event;
@@ -98,6 +100,8 @@ pub enum ServerError {
     /// Clients may not write to main.
     Main,
     UnknownBranch(String),
+    /// The store had stopped before the server was made.
+    Stopped,
 }
 
 impl fmt::Display for ServerError {
@@ -105,6 +109,7 @@ impl fmt::Display for ServerError {
         match self {
             Self::Main => write!(f, "clients write to a branch, never to {MAIN_BRANCH}"),
             Self::UnknownBranch(name) => write!(f, "no branch named {name}"),
+            Self::Stopped => write!(f, "the store has stopped"),
         }
     }
 }
@@ -148,6 +153,9 @@ pub struct Server {
     backing_up: Option<backups::Shared>,
     /// Which replicas ask, once the server serves and feeds any.
     asking: Option<replication::SharedAsking>,
+    /// The reads the log holds, for `UMBRA.READS`, asked without the
+    /// store.
+    reads: KeptReads,
 }
 
 impl Server {
@@ -161,6 +169,9 @@ impl Server {
         // Asked once: a store is opened to keep its history or not, and
         // stays so.
         let keeps_history = writer.ask(|store| store.keeps_history()).unwrap_or(true);
+        let reads = writer
+            .ask(|store| store.reads())
+            .map_err(|_| ServerError::Stopped)?;
         Ok(Self {
             branch: Arc::from(branch),
             writer,
@@ -180,6 +191,7 @@ impl Server {
             following: None,
             backing_up: None,
             asking: None,
+            reads,
         })
     }
 
@@ -343,6 +355,7 @@ impl Server {
         let recorder = reads::Recorder {
             writer: &self.writer,
             queued: &self.queued,
+            reads: &self.reads,
         };
         Some(Step::Reply(match (name.as_str(), args) {
             ("PING", []) => Reply::Simple("PONG"),

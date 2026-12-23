@@ -1879,20 +1879,40 @@ is.
   held to columns) asks; any other token is refused in fixed words, the
   same whatever it asks. A Redis connection without `AUTH` is answered,
   unless the server requires authentication, since it reads everything
-  already. Every read noted before the question is synced first, and the
-  question is itself recorded under its asker.
+  already. The question is itself recorded under its asker.
+  It is answered on the thread that serves the connection, without the
+  store and without waiting for a sync: reads noted in the last 100 ms
+  and not yet in the log are not listed yet, and `waiting` in the answer
+  says some are. A page looks at no more than `LOOKED_AT_ONCE`, about a
+  million reads, so a question about a rare key may come back with fewer
+  rows than asked, or none, and a `next` to go on from; older reads are
+  read from disk then, tens of megabytes at most. The MCP `reads` tool
+  syncs the session's own reads first, since nothing else waits on it.
 - **The rest of the store treats them as records.** Compaction keeps
   every read, whatever it was written with (they are not puts).
   Replicas receive them as any record and keep them; backups copy them;
   the export prints a `read` line for each. Erasing a subject leaves its
   key names in read records, as it leaves them in commits.
-- **Kept in memory, as commits are.** Every read the log holds is kept
-  encoded as the log holds it, with 8 bytes for its place: a `GET` of a
-  17-byte key in a run of one holder's takes 39 bytes, **about 39 MB per
-  million recorded reads** (a test holds it under 40 bytes a read), plus
-  a key's length past that. It grows with every read and nothing bounds
-  it yet. **The next step is that bound**: keep only the newest reads in
-  memory and read older ones from the log when they are asked about.
+- **The newest reads are kept in memory, the older read from the log.**
+  The reads of each record are kept as the log encodes them, about 30
+  bytes a `GET` of a 16-byte key in a run of one holder's, up to
+  `MAX_READS_IN_MEMORY`, 32 MiB: about the last million. Past it the
+  oldest records' reads are let go and only where each record is stays,
+  a frame of the log's file or an entry of a compacted base, about 50
+  bytes a record that carried reads, however many it carried. A question
+  about older reads reads those frames from disk, through a handle of
+  its own, beside the store. A read-only token looping `GET` grew memory
+  without bound before this; now memory stays at the bound and the log
+  grows instead. A storage that cannot be read beside the
+  store, such as the simulation's, keeps every read in memory.
+- **What a read costs the log, against a write.** A `GET` recorded in a
+  run adds 30 bytes to the frame that carries it; a `SET` of a 16-byte
+  key to an 8-byte value adds a commit of 85 bytes (branch, holder,
+  reason, time, the edit), plus a frame of its own when it is written
+  alone. So a token's read grows the log by about a third of what its
+  write would, and a store read under tokens ten times for every write
+  has a log about four and a half times as long as one whose reads are
+  not recorded.
 - **Measured** (2026-12-23, a laptop with an Apple M4, 10 cores, macOS
   26, the log on its internal SSD; `cargo run --release --example
   read_record_cost`, the build before reads were recorded against each
@@ -1961,9 +1981,9 @@ is.
 - **Not recorded yet**: `UMBRA.PENDING` and `UMBRA.DECISIONS`.
 - **Stop if** recording costs a `GET` under a token more than a quarter,
   a write's median more than a tenth at 100,000 recorded reads a second,
-  or a crash test finds a synced read missing; or if the reads kept in
-  memory pass what the commits kept take, in a store that is read far
-  more than written.
+  or a crash test finds a synced read missing; or if what is kept of
+  the reads let go, about 50 bytes a record, passes what the commits
+  kept take, in a store that is read far more than written.
 
 ## Erasing a subject
 

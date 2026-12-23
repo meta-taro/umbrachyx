@@ -75,12 +75,12 @@ fn by(who: &str) -> Provenance {
 
 /// The keys of every read the store keeps, oldest first.
 fn kept(store: &FileStore) -> Vec<String> {
-    let reads = store.reads();
-    (0..reads.len())
-        .map(|number| {
-            let read = reads.get(number).expect("numbered");
-            String::from_utf8(read.key.to_vec()).expect("text")
-        })
+    store
+        .reads()
+        .all()
+        .expect("reads back")
+        .into_iter()
+        .map(|read| String::from_utf8(read.key).expect("text"))
         .collect()
 }
 
@@ -101,8 +101,8 @@ fn a_read_goes_to_the_log_with_the_next_write_and_is_kept_after_a_restart() {
     drop(store);
     let store = open(&dir.log());
     assert_eq!(kept(&store), ["player/42/gems"]);
-    let back = store.reads().get(0).expect("kept");
-    assert_eq!(back, read("player/42/gems"));
+    let back = store.reads().get(0).expect("reads back").expect("kept");
+    assert_eq!(back.as_read(), read("player/42/gems"));
 }
 
 #[test]
@@ -252,9 +252,12 @@ fn runs_of_holders_come_back_whoever_read_and_wherever_a_write_cut_them() {
     drop(store);
 
     let store = open(&dir.log());
-    let reads = store.reads();
-    let back: Vec<String> = (0..reads.len())
-        .map(|number| reads.get(number).expect("numbered").who.to_owned())
+    let back: Vec<String> = store
+        .reads()
+        .all()
+        .expect("reads back")
+        .into_iter()
+        .map(|read| read.who)
         .collect();
     assert_eq!(back, whos);
 }
@@ -377,4 +380,89 @@ fn reads_waiting_in_the_store_count_toward_what_may_wait() {
         key.len()
     );
     drop(committer.stop());
+}
+
+/// What the tests below hold in memory: far less than the bound a store
+/// holds, so that a few thousand reads pass it many times.
+const HELD: usize = 16 * 1024;
+
+fn keys(count: usize) -> Vec<String> {
+    (0..count).map(|n| format!("player/{n:05}/gems")).collect()
+}
+
+/// Notes `keys` as reads, a hundred to a record.
+fn noted(store: &mut FileStore, keys: &[String]) {
+    for (n, key) in keys.iter().enumerate() {
+        store.note_read(&read(key)).expect("noted");
+        if n % 100 == 99 {
+            store.sync_reads().expect("syncs");
+        }
+    }
+    store.sync_reads().expect("syncs");
+}
+
+#[test]
+fn only_the_newest_reads_are_held_and_the_older_are_read_from_the_log() {
+    let dir = TempDir::new("bounded");
+    let mut store = open(&dir.log());
+    store.reads().hold_at_most(HELD);
+    let keys = keys(20_000);
+
+    noted(&mut store, &keys);
+
+    let reads = store.reads();
+    // At most one record's reads past the bound: the newest is kept.
+    assert!(
+        reads.memory() <= HELD + 100 * 40,
+        "{} bytes",
+        reads.memory()
+    );
+    assert_eq!(kept(&store), keys, "every read, the older from disk");
+    let first = reads.get(0).expect("reads back").expect("kept");
+    assert_eq!(first.key, keys[0].as_bytes());
+    drop(store);
+    let store = open(&dir.log());
+    store.reads().hold_at_most(HELD);
+    assert!(store.reads().memory() <= HELD + 100 * 40);
+    assert_eq!(kept(&store), keys, "and after a restart");
+}
+
+#[test]
+fn reads_kept_in_a_compacted_base_are_read_from_it() {
+    let dir = TempDir::new("bounded-base");
+    let mut store = open(&dir.log());
+    let keys = keys(2_000);
+    noted(&mut store, &keys);
+    drop(store);
+    log::compact(FileStorage::open(&dir.log()).expect("opens"))
+        .expect("compacts")
+        .expect("something to compact");
+
+    let store = open(&dir.log());
+    store.reads().hold_at_most(HELD);
+
+    assert!(store.reads().memory() <= HELD + 100 * 40);
+    assert_eq!(kept(&store), keys);
+}
+
+/// A walk looks at no more reads than it is given, and says where to go
+/// on: a page is bounded whatever the log holds.
+#[test]
+fn a_walk_over_the_reads_stops_where_it_is_told_and_says_where_to_go_on() {
+    let dir = TempDir::new("walk");
+    let mut store = open(&dir.log());
+    store.reads().hold_at_most(HELD);
+    noted(&mut store, &keys(1_000));
+    let mut looked = Vec::new();
+
+    let walked = store
+        .reads()
+        .walk(10, 300, &mut |number, _| {
+            looked.push(number);
+            true
+        })
+        .expect("walks");
+
+    assert_eq!(looked, (10..310).collect::<Vec<u64>>());
+    assert_eq!(walked.next, Some(310));
 }

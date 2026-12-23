@@ -10,9 +10,11 @@
 //! what it asked and how many keys it returned, not the keys themselves,
 //! so a key's page says who may have seen it, never less.
 //!
-//! The reads are kept where commits are written, so each look at them
-//! reads a bounded number of them, [`READ_AT_ONCE`], and a page is made
-//! of as many looks as it takes.
+//! The reads are asked without the store and off the writers' turn: the
+//! newest from memory, the older from the log on disk. A page looks at
+//! no more than [`LOOKED_AT_ONCE`] reads.
+
+use std::io;
 
 use serde_json::{Value, json};
 
@@ -24,8 +26,10 @@ use crate::store::KeptReads;
 pub const DEFAULT_LIMIT: usize = 100;
 pub const MAX_LIMIT: usize = 1000;
 
-/// The most reads one look reads to fill a page.
-const READ_AT_ONCE: usize = 64 * 1024;
+/// The most reads one page looks at: about a second's reads at the
+/// fastest measured, and some tens of megabytes read from the log when
+/// they are not held.
+pub const LOOKED_AT_ONCE: u64 = 1 << 20;
 
 /// The operations recorded for a listing whose recorded key is where it
 /// began, or a pattern; any other listing covers every key.
@@ -77,49 +81,23 @@ pub fn covers(read: &Read<'_>, key: &[u8]) -> bool {
     }
 }
 
-/// What one look found: the reads wanted, as rows, and the number to go
-/// on from if the page has room and more reads are kept.
-pub struct Found {
-    pub rows: Vec<Value>,
-    pub resume: Option<u64>,
-}
-
-/// Looks at most [`READ_AT_ONCE`] reads from number `from` on, for at
-/// most `room` that `question` wants.
-pub fn look(reads: &KeptReads, question: &Question, from: u64, room: usize) -> Found {
-    let end = reads.len().min(from.saturating_add(READ_AT_ONCE as u64));
-    let mut rows = Vec::new();
-    let mut number = from;
-    while number < end && rows.len() < room {
-        if let Some(read) = reads.get(number).filter(|read| question.wants(read)) {
+/// A page of the reads `question` wants, from the kept reads, which
+/// answer without the store and read the older ones from the log. At most
+/// [`LOOKED_AT_ONCE`] reads are looked at for one page, so a page may
+/// hold fewer than asked, or none, with a `next` to go on from: the
+/// work of one question is bounded whatever the log holds.
+pub fn page(question: &Question, reads: &KeptReads) -> io::Result<Value> {
+    let from = question.after.map_or(0, |after| after.saturating_add(1));
+    let mut rows: Vec<Value> = Vec::new();
+    let mut last = None;
+    let walked = reads.walk(from, LOOKED_AT_ONCE, &mut |number, read| {
+        last = Some(number);
+        if question.wants(&read) {
             rows.push(row(number, &read));
         }
-        number += 1;
-    }
-    let resume = (number < reads.len() && rows.len() < room).then_some(number);
-    Found { rows, resume }
-}
-
-/// A page, made of as many looks as it takes: `ask` makes one look from
-/// a number, for at most so many rows.
-pub fn page<E>(
-    question: &Question,
-    mut ask: impl FnMut(u64, usize) -> Result<Found, E>,
-) -> Result<Value, E> {
-    let mut rows: Vec<Value> = Vec::new();
-    let mut from = question.after.map_or(0, |after| after.saturating_add(1));
-    loop {
-        let found = ask(from, question.limit - rows.len())?;
-        rows.extend(found.rows);
-        match found.resume {
-            Some(next) => from = next,
-            None => break,
-        }
-    }
-    let next = rows
-        .last()
-        .filter(|_| rows.len() == question.limit)
-        .and_then(|row| row["number"].as_u64());
+        rows.len() < question.limit
+    })?;
+    let next = walked.next.and(last);
     let shown = |asked: &Asked| match asked {
         Asked::Key(key) => json!({"key": shown(Some(key))}),
         Asked::Holder(who) => json!({"holder": who}),

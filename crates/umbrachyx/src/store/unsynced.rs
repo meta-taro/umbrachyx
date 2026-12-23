@@ -163,7 +163,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
             }
             return Err(error.into());
         }
-        self.keep_reads_of(&record);
+        self.keep_reads_written(&record);
         Ok(())
     }
 

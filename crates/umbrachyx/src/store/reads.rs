@@ -9,14 +9,15 @@
 //! first read held. So a crash loses only reads not yet synced, never a
 //! write, and never a read the log was synced with.
 //!
-//! Every read the log holds is kept in memory, as commits are, encoded as
-//! the log holds it, so that a person who may approve everything can ask
-//! who read a key, or what a holder read.
+//! Every read the log holds is kept to be asked about (see `kept`): the
+//! newest in memory, the older ones read back from the log, so that a
+//! person who may approve everything can ask who read a key, or what a
+//! holder read.
 
 use std::time::Duration;
 
+use super::kept::{KeptReads, Place};
 use super::{Clock, Store, StoreError};
-use crate::log::reads::{decode_entry, entries};
 use crate::log::{MAX_PAYLOAD_LEN, Read, ReadBatch, Record, Storage};
 
 /// The longest a read's record is held before it is synced, when nothing
@@ -44,62 +45,6 @@ pub const MAX_READ_LEN: usize = 64 * 1024;
 /// the reads themselves: the version, the kind, the count and the
 /// length of the reads.
 const WITH_READS_OVERHEAD: usize = 2 + 4 + 4;
-
-/// Every read the log holds, oldest first, as the log encodes them: a
-/// read that shares its holder, branch and operation with the one before
-/// takes its time, its key and its count, and the run they share is
-/// found by the read that started it.
-#[derive(Debug, Default)]
-pub struct KeptReads {
-    bytes: Vec<u8>,
-    /// Where each read starts in `bytes`.
-    starts: Vec<usize>,
-    /// The number of each read that starts a run, and where it is.
-    runs: Vec<(u64, usize)>,
-}
-
-impl KeptReads {
-    /// How many reads are kept. Reads are numbered from 0 in the order
-    /// the log holds them.
-    pub fn len(&self) -> u64 {
-        self.starts.len() as u64
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.starts.is_empty()
-    }
-
-    /// The bytes the reads take in memory, their places included.
-    pub fn memory(&self) -> usize {
-        self.bytes.len()
-            + self.starts.len() * std::mem::size_of::<usize>()
-            + self.runs.len() * std::mem::size_of::<(u64, usize)>()
-    }
-
-    /// The read numbered `number`.
-    pub fn get(&self, number: u64) -> Option<Read<'_>> {
-        let start = *self.starts.get(usize::try_from(number).ok()?)?;
-        let run = self
-            .runs
-            .partition_point(|&(first, _)| first <= number)
-            .checked_sub(1)?;
-        let run = decode_entry(&self.bytes[self.runs[run].1..])?.run?;
-        decode_entry(&self.bytes[start..]).map(|entry| entry.read(run))
-    }
-
-    /// Keeps every read of `reads`, after the ones kept already.
-    fn keep(&mut self, reads: &ReadBatch) {
-        let base = self.bytes.len();
-        self.bytes.extend_from_slice(reads.bytes());
-        for (at, _, entry) in entries(reads.bytes()) {
-            let number = self.starts.len() as u64;
-            if entry.run.is_some() {
-                self.runs.push((number, base + at));
-            }
-            self.starts.push(base + at);
-        }
-    }
-}
 
 impl<S: Storage, C: Clock> Store<S, C> {
     /// Holds `read` for the log, to be written with the next record or by
@@ -155,9 +100,10 @@ impl<S: Storage, C: Clock> Store<S, C> {
         self.write_reads_alone()
     }
 
-    /// Every read the log holds.
-    pub fn reads(&self) -> &KeptReads {
-        &self.kept_reads
+    /// Every read the log holds: a handle that answers without the
+    /// store, reading the older ones from the log.
+    pub fn reads(&self) -> KeptReads {
+        self.kept_reads.clone()
     }
 
     /// `record`, of `len` bytes, carrying the reads held, which go in the
@@ -179,11 +125,25 @@ impl<S: Storage, C: Clock> Store<S, C> {
         Ok(Record::with_reads(reads, record))
     }
 
-    /// Keeps the reads of a record the log now holds.
-    pub(super) fn keep_reads_of(&mut self, record: &Record) {
-        if let Some(reads) = record.reads().filter(|_| !self.current_only) {
-            self.kept_reads.keep(reads);
-        }
+    /// Keeps the reads of record `number`, which the log now holds.
+    pub(super) fn keep_reads_of(&mut self, record: &Record, number: u64) {
+        let Some(reads) = record.reads().filter(|_| !self.current_only) else {
+            return;
+        };
+        let place = match self.log.frame_of(number) {
+            Some((offset, len)) => Place::File { offset, len },
+            None => Place::Base {
+                records: self.log.first_record(),
+                number,
+            },
+        };
+        self.kept_reads.keep(reads, place);
+    }
+
+    /// Keeps the reads of the record just written.
+    pub(super) fn keep_reads_written(&mut self, record: &Record) {
+        let number = self.log.records().saturating_sub(1);
+        self.keep_reads_of(record, number);
     }
 
     fn write_reads_alone(&mut self) -> Result<(), StoreError> {
@@ -194,7 +154,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
             }
             return Err(error.into());
         }
-        self.keep_reads_of(&record);
+        self.keep_reads_written(&record);
         Ok(())
     }
 

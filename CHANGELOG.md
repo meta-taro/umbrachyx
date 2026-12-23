@@ -33,7 +33,10 @@
   authentication, as it may read everything. The log format stays
   version 4, and older logs open as before; **a log holding reads cannot
   be opened by an earlier version, so upgrade replicas before their
-  primary.** A read whose own record would pass 64 KiB is refused; a
+  primary.** Only the newest 32 MiB of reads are held in memory; older
+  ones are read from the log when asked about, and `UMBRA.READS` asks
+  without the store or a sync, a page looking at a million reads at
+  most. A read whose own record would pass 64 KiB is refused; a
   record the log refuses leaves its reads held again. `docs/agents.md`;
   `docs/decisions.md`, "Reads are recorded".
 - **The same write sent twice counts once.** The MCP `commit` tool takes

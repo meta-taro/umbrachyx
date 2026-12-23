@@ -35,6 +35,20 @@ fn approver(root: &KeyPair, prefix: &str) -> String {
     )
 }
 
+/// The answer to `args`, a question to `UMBRA.READS`, once no read
+/// answered before it waits for the log: they reach it within 100 ms,
+/// and the question does not wait for them.
+fn settled(client: &mut Client, args: &[&str]) -> Value {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let answer = client.json(args);
+        if answer["waiting"] == Value::Bool(false) || std::time::Instant::now() > deadline {
+            return answer;
+        }
+        thread::sleep(READS_SYNC_WITHIN + READS_SYNC_WITHIN / 2);
+    }
+}
+
 /// Each read as (who, operation, at, key, listed).
 fn reads_of(answer: &Value) -> Vec<(String, String, String, String, Option<u64>)> {
     answer["reads"]
@@ -91,7 +105,7 @@ fn a_tokens_reads_are_recorded_with_its_holder_and_keys() {
     );
     client.auth(&approver(&root, ""));
 
-    let answer = client.json(&["UMBRA.READS", "HOLDER", AGENT]);
+    let answer = settled(client, &["UMBRA.READS", "HOLDER", AGENT]);
 
     assert_eq!(
         reads_of(&answer),
@@ -121,7 +135,7 @@ fn reads_without_a_token_are_not_recorded() {
     assert_eq!(client.text(&["GET", "player/7/gems"]), "530");
     client.auth(&approver(&root, ""));
 
-    let answer = client.json(&["UMBRA.READS", "KEY", "player/7/gems"]);
+    let answer = settled(client, &["UMBRA.READS", "KEY", "player/7/gems"]);
 
     assert_eq!(reads_of(&answer), []);
 }
@@ -139,7 +153,7 @@ fn a_keys_reads_include_the_listings_that_may_have_returned_it() {
     client.ask(&["SCAN", "0", "MATCH", "guild/*", "COUNT", "100"]);
     client.auth(&approver(&root, ""));
 
-    let answer = client.json(&["UMBRA.READS", "KEY", "player/7/gems"]);
+    let answer = settled(client, &["UMBRA.READS", "KEY", "player/7/gems"]);
 
     assert_eq!(
         reads_of(&answer),
@@ -163,7 +177,7 @@ fn reads_come_a_page_at_a_time() {
     }
     client.auth(&approver(&root, ""));
 
-    let first = client.json(&["UMBRA.READS", "HOLDER", AGENT, "LIMIT", "2"]);
+    let first = settled(client, &["UMBRA.READS", "HOLDER", AGENT, "LIMIT", "2"]);
     let next = first["next"].as_u64().expect("more follow").to_string();
     let second = client.json(&["UMBRA.READS", "HOLDER", AGENT, "LIMIT", "2", "AFTER", &next]);
 

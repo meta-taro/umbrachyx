@@ -51,6 +51,7 @@ mod group;
 mod head;
 mod id;
 mod inspect;
+mod kept;
 mod latest;
 mod merge;
 mod once;
@@ -74,9 +75,10 @@ use tables::{Refusal, Tables};
 pub use approvals::{Approved, PendingChange};
 pub use committer::{Committer, HeldEarly, Pending, PendingPut, Reader, Writer};
 pub use inspect::{Inspect, Review, Walk};
+pub use kept::{KeptReads, MAX_READS_IN_MEMORY, ReadRecord, Walked};
 pub use merge::{Conflict, Merged, Reverted, ValueChange};
 pub use once::{MAX_ONCE_LEN, check as check_once};
-pub use reads::{KeptReads, MAX_PENDING_READS_LEN, MAX_READ_LEN, READS_SYNC_WITHIN};
+pub use reads::{MAX_PENDING_READS_LEN, MAX_READ_LEN, READS_SYNC_WITHIN};
 pub use view::View;
 
 /// How many cells wait beside a tree while a log is replayed: the store
@@ -640,7 +642,7 @@ pub struct Store<S: Storage, C: Clock> {
     /// Reads answered under a token whose records the log does not hold
     /// yet, and the ones it holds.
     pending_reads: crate::log::ReadBatch,
-    kept_reads: reads::KeptReads,
+    kept_reads: kept::KeptReads,
 }
 
 impl<S: Storage, C: Clock> Store<S, C> {
@@ -731,6 +733,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
         // A record at a time: all of a log's records decoded at once
         // take several times the log's bytes, for as long as it is read.
         let (log, records) = Log::open_lazily(storage)?;
+        let kept_reads = kept::KeptReads::new(log.reader());
         let ring = sealer.as_ref().map(Sealer::ring);
         // What the log's values are sealed under and the key file lacks,
         // and what its erasures destroyed, gathered as the records go by.
@@ -756,7 +759,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
             cells_wait: CELLS_WAIT_TO_OPEN,
             onces: once::Onces::default(),
             pending_reads: crate::log::ReadBatch::default(),
-            kept_reads: reads::KeptReads::default(),
+            kept_reads,
         };
         let mut replayed = Vec::new();
         for record in records {
@@ -768,6 +771,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
             if let Some(ring) = &ring {
                 lacked.extend(keys_lacked(std::slice::from_ref(&record), ring)?.into_keys());
             }
+            store.keep_reads_of(&record, number);
             let ids = store
                 .apply(&record)
                 .map_err(|e| StoreError::Inconsistent(e.to_string()))?;
@@ -1121,7 +1125,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
                 return Err(error);
             }
         };
-        self.keep_reads_of(&record);
+        self.keep_reads_written(&record);
         let record = record.without_reads().expect("a write is not reads alone");
         match record {
             Record::Puts(puts) => {
@@ -1580,16 +1584,11 @@ impl<S: Storage, C: Clock> Store<S, C> {
                 self.apply_puts(puts);
                 ids
             }
-            Record::Reads(_) => {
-                self.keep_reads_of(record);
-                Ok(Vec::new())
-            }
+            // Kept by whoever applies the record, who knows its number.
+            Record::Reads(_) => Ok(Vec::new()),
             Record::WithReads {
                 record: written, ..
-            } => {
-                self.keep_reads_of(record);
-                self.apply(written)
-            }
+            } => self.apply(written),
             Record::Table(table) => {
                 self.tables
                     .declare(&table.name, table.engine)
