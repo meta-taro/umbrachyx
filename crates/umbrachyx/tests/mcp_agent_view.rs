@@ -165,10 +165,12 @@ fn both_tools_are_listed_and_take_no_arguments() {
             "commit",
             "put",
             "status",
-            "permissions"
+            "permissions",
+            "reads"
         ]
     );
-    for tool in tools.iter().skip(5) {
+    // `reads` takes arguments, and answers only a person's token.
+    for tool in tools.iter().skip(5).take(2) {
         assert_eq!(
             tool["inputSchema"],
             json!({"type": "object", "properties": {}, "additionalProperties": false})

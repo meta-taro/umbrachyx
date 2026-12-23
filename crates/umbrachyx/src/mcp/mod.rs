@@ -11,6 +11,7 @@
 mod about;
 mod only_if;
 mod paging;
+mod reads;
 mod tools;
 
 use std::io::{self, BufRead, Read, Write};
@@ -84,6 +85,17 @@ impl<S: Storage, C: Clock> Session<S, C> {
                 writeln!(output, "{reply}")?;
                 output.flush()?;
             }
+            self.sync_reads();
+        }
+    }
+
+    /// Writes the records of the reads answered, once the reply is out:
+    /// the agent does not wait for them, and the next request waits only
+    /// if it comes while they are being synced. A log that refuses them
+    /// takes no more records, and every read is refused from then on.
+    fn sync_reads(&mut self) {
+        if let Err(error) = self.store.sync_reads() {
+            eprintln!("umbrachyx: reads could not be recorded: {error}");
         }
     }
 
@@ -118,8 +130,11 @@ impl<S: Storage, C: Clock> Session<S, C> {
         let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
         let outcome = match about::call(self, name, &arguments) {
             Some(outcome) => outcome,
-            None => tools::call(self, name, &arguments)
-                .ok_or_else(|| (INVALID_PARAMS, format!("no tool {name:?}")))?,
+            None => match reads::call(self, name, &arguments) {
+                Some(outcome) => outcome,
+                None => tools::call(self, name, &arguments)
+                    .ok_or_else(|| (INVALID_PARAMS, format!("no tool {name:?}")))?,
+            },
         };
         // A refusal or a bad argument is the tool's result, which the agent
         // reads, not a protocol error.
@@ -153,6 +168,7 @@ fn tool_list() -> Value {
     let mut tools = tools::list();
     if let Value::Array(listed) = &mut tools {
         listed.extend(about::list());
+        listed.extend(reads::list());
     }
     tools
 }

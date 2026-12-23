@@ -9,7 +9,7 @@
 
 use std::time::SystemTime;
 
-use super::{Denied, Holder, Operation, Request, Scope, Verified};
+use super::{Denied, Holder, MAIN_BRANCH, Operation, Request, Scope, Verified};
 
 /// A token and its holder, for asking what it may read.
 #[derive(Clone, Copy)]
@@ -107,6 +107,16 @@ impl<'a> Reads<'a> {
             ) => Err(denied),
             Ok(()) | Err(Denied::OutOfScope | Denied::MainBranch | Denied::OffBranch) => Ok(()),
         }
+    }
+
+    /// Whether the token may approve every key: its keys are not
+    /// narrowed to a prefix, and it may approve on main. Approving is not
+    /// held to columns, so such a token may approve whatever any change
+    /// touches. A token that allows nothing is refused.
+    pub fn approves_everything(&self) -> Result<bool, Denied> {
+        let scope = self.scope()?;
+        Ok(scope.key_prefix.as_deref() == Some("")
+            && self.check(Operation::Approve, MAIN_BRANCH, "").is_ok())
     }
 
     /// The keys a listing need look at for this token ([`Scope::admits`]),

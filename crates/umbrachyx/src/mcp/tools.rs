@@ -189,17 +189,20 @@ pub(super) fn call<S: Storage, C: Clock>(
     })
 }
 
-fn get<S: Storage, C: Clock>(session: &Session<S, C>, arguments: &Value) -> Outcome {
+fn get<S: Storage, C: Clock>(session: &mut Session<S, C>, arguments: &Value) -> Outcome {
     let key = text(arguments, "key")?;
     let branch = read_branch(session, arguments)?;
     session
         .check(Operation::Read, &branch, key)
         .map_err(refused)?;
     let (value, erased) = session.store.current(&branch, key.as_bytes());
-    Ok(json!({"branch": branch, "key": key, "value": shown(value.as_deref()), "erased": erased}))
+    let answer =
+        json!({"branch": branch, "key": key, "value": shown(value.as_deref()), "erased": erased});
+    session.note("get", &branch, key.as_bytes(), None)?;
+    Ok(answer)
 }
 
-fn history<S: Storage, C: Clock>(session: &Session<S, C>, arguments: &Value) -> Outcome {
+fn history<S: Storage, C: Clock>(session: &mut Session<S, C>, arguments: &Value) -> Outcome {
     let key = text(arguments, "key")?;
     let branch = read_branch(session, arguments)?;
     session
@@ -234,13 +237,15 @@ fn history<S: Storage, C: Clock>(session: &Session<S, C>, arguments: &Value) -> 
         .get(taken)
         .and_then(|_| cells.get(taken.checked_sub(1)?))
         .map(|last| paging::history_cursor(&last.changed_by));
-    Ok(json!({
+    let answer = json!({
         "branch": branch,
         "key": key,
         "changes": page.into_rows(),
         "more": next.is_some(),
         "next": next,
-    }))
+    });
+    session.note("history", &branch, key.as_bytes(), None)?;
+    Ok(answer)
 }
 
 /// Keys the token cannot read are left out rather than refused, so a diff
@@ -263,7 +268,7 @@ fn history<S: Storage, C: Clock>(session: &Session<S, C>, arguments: &Value) -> 
 /// page after the first is asked about the same branches as the first:
 /// a side named by a branch reaches only commits of that branch's own
 /// line, and a side named by a commit's id is asked on every branch.
-fn diff<S: Storage, C: Clock>(session: &Session<S, C>, arguments: &Value) -> Outcome {
+fn diff<S: Storage, C: Clock>(session: &mut Session<S, C>, arguments: &Value) -> Outcome {
     let (from_name, to_name) = (text(arguments, "from")?, text(arguments, "to")?);
     let limit = paging::limit(arguments)?;
     let after = paging::diff_after(arguments)?;
@@ -306,14 +311,19 @@ fn diff<S: Storage, C: Clock>(session: &Session<S, C>, arguments: &Value) -> Out
             omitted.push(shown(Some(&table)));
         }
     }
-    Ok(json!({
+    let rows = page.into_rows();
+    let listed = rows.len();
+    let answer = json!({
         "from": from_name,
         "to": to_name,
-        "changes": page.into_rows(),
+        "changes": rows,
         "more": next.is_some(),
         "next": next,
         "omitted_tables": omitted,
-    }))
+    });
+    let at = format!("{from_name}..{to_name}");
+    session.note("diff", &at, b"", Some(listed))?;
+    Ok(answer)
 }
 
 /// The page of `changes`, which are in key order, after `last_key`: the
@@ -434,6 +444,8 @@ fn commit<S: Storage, C: Clock>(session: &mut Session<S, C>, arguments: &Value) 
         // is what a first commit is compared with.
         let compared = if exists { branch.as_str() } else { MAIN_BRANCH };
         only_if::check_readable(session, compared, expected)?;
+        // Whether the commit is made says what the key holds.
+        session.note("commit", compared, &expected.key, None)?;
     }
     // Before the branch is made: a commit the store would refuse must
     // leave nothing behind, not even an empty branch.
@@ -517,6 +529,7 @@ fn put<S: Storage, C: Clock>(session: &mut Session<S, C>, arguments: &Value) -> 
         // asked about the branch a `get` of it would read.
         let branch = read_branch(session, &Value::Null)?;
         only_if::check_readable(session, &branch, expected)?;
+        session.note("put", &branch, &expected.key, None)?;
         only_if::require_no_history(&session.store, expected)?;
     }
     let written = edits.len();
