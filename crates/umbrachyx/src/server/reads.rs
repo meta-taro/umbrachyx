@@ -1,0 +1,211 @@
+//! Reads made under a token, recorded; and `UMBRA.READS`, which asks who
+//! read what.
+//!
+//! A connection that sent `AUTH` has every read it is answered recorded:
+//! the token's holder, the time, the branch or revisions, the command,
+//! and the key, or for a listing what it asked and how many keys it
+//! returned. The holder is the token's, never anything the client sends.
+//! The record is noted before the answer goes out and written with the
+//! next group, or within [`READS_SYNC_WITHIN`](crate::store::READS_SYNC_WITHIN)
+//! by the thread that writes; a read whose record cannot be kept is
+//! refused rather than answered. A connection without `AUTH` holds no
+//! token and nothing it reads is recorded.
+//!
+//! `UMBRA.READS KEY <key> | HOLDER <holder> [SINCE <time_us>] [AFTER <n>]
+//! [LIMIT <n>]` answers with the reads of a key, or a holder's, oldest
+//! first, as JSON ([`crate::reads_report`]). A page's `next` is sent back
+//! as `AFTER`. Only a token that may approve every key asks it; any other
+//! token is refused, in the same words whatever it asks. A connection
+//! without `AUTH` is answered, unless the server requires
+//! authentication: it reads everything already.
+
+use super::event::Queued;
+use super::resp::Reply;
+use super::session::{Session, approves_everything, no_permission};
+use crate::capability::Reads;
+use crate::log::Read;
+use crate::reads_report::{self, Asked, Question};
+use crate::store::{SystemClock, Writer};
+
+use crate::reads_report::READS;
+
+/// What a token that may not ask is told.
+pub(super) const NOT_AN_APPROVER: &str =
+    "NOPERM only a token that may approve every key may ask who read what";
+
+/// Notes the reads of a connection, for the log.
+pub(super) struct Recorder<'a> {
+    pub(super) writer: &'a Writer,
+    pub(super) queued: &'a Queued,
+}
+
+impl Recorder<'_> {
+    /// Notes a read by `token`'s holder, if the connection has one. A
+    /// read that cannot be recorded is answered with the refusal instead.
+    pub(super) fn note(
+        &self,
+        token: Option<&Reads<'_>>,
+        operation: &str,
+        at: &str,
+        key: &[u8],
+        listed: Option<usize>,
+    ) -> Result<(), Reply> {
+        let Some(token) = token else {
+            return Ok(());
+        };
+        let read = Read {
+            who: &token.holder().subject,
+            time: now_micros(),
+            at,
+            operation,
+            key,
+            listed: listed.map(|listed| u32::try_from(listed).unwrap_or(u32::MAX)),
+        };
+        match self.writer.note_read(&read) {
+            Ok(true) => {
+                // The thread that writes keeps the time it is due.
+                self.queued.tell();
+                Ok(())
+            }
+            Ok(false) => Ok(()),
+            Err(error) => Err(Reply::Error(format!("ERR {error}"))),
+        }
+    }
+
+    /// As [`Recorder::note`], for a session.
+    pub(super) fn note_for(
+        &self,
+        session: &Session,
+        operation: &str,
+        at: &str,
+        key: &[u8],
+        listed: Option<usize>,
+    ) -> Result<(), Reply> {
+        match session.token() {
+            Some((token, holder)) => {
+                let reads = Reads::new(token, holder);
+                self.note(Some(&reads), operation, at, key, listed)
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// `reply`, once the read it answers is noted; the refusal if it
+    /// could not be.
+    pub(super) fn answered(
+        &self,
+        session: &Session,
+        operation: &str,
+        at: &str,
+        key: &[u8],
+        reply: Reply,
+    ) -> Reply {
+        match self.note_for(session, operation, at, key, None) {
+            Ok(()) => reply,
+            Err(refused) => refused,
+        }
+    }
+}
+
+fn now_micros() -> u64 {
+    crate::store::Clock::now_micros(&mut SystemClock)
+}
+
+/// The reply to `UMBRA.READS`, or `None` for any other command.
+pub(super) fn answer(
+    recorder: &Recorder<'_>,
+    session: &Session,
+    require_auth: bool,
+    name: &str,
+    args: &[Vec<u8>],
+) -> Option<Reply> {
+    if name != READS {
+        return None;
+    }
+    let token = match session.reads(require_auth) {
+        Ok(token) => token,
+        Err(refused) => return Some(refused),
+    };
+    if let Some(token) = &token {
+        match approves_everything(token) {
+            Ok(true) => {}
+            Ok(false) => return Some(Reply::Error(NOT_AN_APPROVER.to_owned())),
+            Err(denied) => return Some(no_permission(denied)),
+        }
+    }
+    let question = match question(args) {
+        Ok(question) => question,
+        Err(error) => return Some(Reply::Error(format!("ERR {error}"))),
+    };
+    Some(asked(recorder, token.as_ref(), &question))
+}
+
+/// Every read answered before the question is in the log first, so the
+/// answer holds them.
+fn asked(recorder: &Recorder<'_>, token: Option<&Reads<'_>>, question: &Question) -> Reply {
+    let writer = recorder.writer;
+    if let Err(error) = writer.sync_reads() {
+        return Reply::Error(format!("ERR {error}"));
+    }
+    let page = reads_report::page(question, |from, room| {
+        writer.ask(|store| reads_report::look(store.reads(), question, from, room))
+    });
+    let page = match page {
+        Ok(page) => page,
+        Err(error) => return Reply::Error(format!("ERR {error}")),
+    };
+    let listed = page["reads"].as_array().map_or(0, Vec::len);
+    let key = match &question.asked {
+        Asked::Key(key) => key.as_slice(),
+        Asked::Holder(who) => who.as_bytes(),
+    };
+    match recorder.note(token, READS, "", key, Some(listed)) {
+        Ok(()) => Reply::Bulk(Some(page.to_string().into_bytes())),
+        Err(refused) => refused,
+    }
+}
+
+fn question(args: &[Vec<u8>]) -> Result<Question, String> {
+    let (asked, mut rest) = match args {
+        [kind, value, rest @ ..] if kind.eq_ignore_ascii_case(b"KEY") => {
+            (Asked::Key(value.clone()), rest)
+        }
+        [kind, value, rest @ ..] if kind.eq_ignore_ascii_case(b"HOLDER") => {
+            let who = String::from_utf8(value.clone()).map_err(|_| "a holder is text")?;
+            (Asked::Holder(who), rest)
+        }
+        _ => return Err("UMBRA.READS takes KEY <key> or HOLDER <holder>".to_owned()),
+    };
+    let mut question = Question {
+        asked,
+        since: 0,
+        after: None,
+        limit: reads_report::DEFAULT_LIMIT,
+    };
+    while let [option, value, tail @ ..] = rest {
+        let number = number(value)?;
+        match option.to_ascii_uppercase().as_slice() {
+            b"SINCE" => question.since = number,
+            b"AFTER" => question.after = Some(number),
+            b"LIMIT" if (1..=reads_report::MAX_LIMIT as u64).contains(&number) => {
+                question.limit = number as usize;
+            }
+            b"LIMIT" => {
+                return Err(format!("LIMIT is 1 to {} reads", reads_report::MAX_LIMIT));
+            }
+            _ => return Err("syntax error".to_owned()),
+        }
+        rest = tail;
+    }
+    if !rest.is_empty() {
+        return Err("syntax error".to_owned());
+    }
+    Ok(question)
+}
+
+fn number(value: &[u8]) -> Result<u64, String> {
+    std::str::from_utf8(value)
+        .ok()
+        .and_then(|text| text.parse().ok())
+        .ok_or_else(|| "not a number".to_owned())
+}

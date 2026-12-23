@@ -57,6 +57,7 @@ mod backups;
 mod event;
 mod history;
 mod keys;
+mod reads;
 mod replication;
 pub mod resp;
 mod review;
@@ -65,6 +66,11 @@ mod set;
 mod tls;
 
 pub use history::MAX_PAGE;
+
+/// Whether `key` matches a glob as `SCAN` reads one.
+pub(crate) fn glob(pattern: &[u8], key: &[u8]) -> bool {
+    keys::matches(pattern, key)
+}
 use resp::{Command, Reply};
 use session::Session;
 pub use session::UNAUTHENTICATED;
@@ -331,11 +337,18 @@ impl Server {
     fn execute(&self, command: &Command, session: &mut Session) -> Option<Step> {
         let (name, args) = command.split_first()?;
         let name = String::from_utf8_lossy(name).to_ascii_uppercase();
+        let recorder = reads::Recorder {
+            writer: &self.writer,
+            queued: &self.queued,
+        };
         Some(Step::Reply(match (name.as_str(), args) {
             ("PING", []) => Reply::Simple("PONG"),
             ("PING", [message]) => Reply::Bulk(Some(message.clone())),
             ("GET", [key]) => match session.may_read(&self.branch, key, self.require_auth) {
-                Ok(()) => Reply::Bulk(self.reader.view().get_once(&self.branch, key)),
+                Ok(()) => {
+                    let value = Reply::Bulk(self.reader.view().get_once(&self.branch, key));
+                    recorder.answered(session, "GET", &self.branch, key, value)
+                }
                 Err(refused) => refused,
             },
             ("AUTH", args) => session.authenticate(self.public_key, args),
@@ -353,7 +366,14 @@ impl Server {
                         true => session.may_read(&self.branch, key, self.require_auth),
                         false => Ok(()),
                     })
-                    .and_then(|()| set::SetOptions::parse(options));
+                    .and_then(|()| set::SetOptions::parse(options))
+                    .and_then(|options| match reads {
+                        // What it is answered says what the key held.
+                        true => recorder
+                            .note_for(session, "SET", &self.branch, key, None)
+                            .map(|()| options),
+                        false => Ok(options),
+                    });
                 match asked {
                     Ok(set::SetOptions {
                         condition: None,
@@ -385,19 +405,23 @@ impl Server {
                     return Some(Step::Reply(reply));
                 }
                 let view = self.reader.view();
-                if let Some(reply) =
-                    keys::answer(&view, &self.branch, session, require_auth, &name, args)
-                {
-                    return Some(Step::Reply(reply));
-                }
-                if let Some(reply) = history::answer(
-                    &self.writer,
+                if let Some(reply) = keys::answer(
+                    &view,
                     &self.branch,
+                    &recorder,
                     session,
                     require_auth,
                     &name,
                     args,
                 ) {
+                    return Some(Step::Reply(reply));
+                }
+                if let Some(reply) = reads::answer(&recorder, session, require_auth, &name, args) {
+                    return Some(Step::Reply(reply));
+                }
+                if let Some(reply) =
+                    history::answer(&recorder, &self.branch, session, require_auth, &name, args)
+                {
                     return Some(Step::Reply(reply));
                 }
                 // How the backup and the replicas are doing counts every

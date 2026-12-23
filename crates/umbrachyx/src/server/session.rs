@@ -145,6 +145,16 @@ pub(super) fn approves(token: &Reads<'_>) -> Result<bool, Denied> {
         .is_some_and(|prefix| token.check(Operation::Approve, MAIN_BRANCH, prefix).is_ok()))
 }
 
+/// Whether the token may approve every key: its keys are not narrowed
+/// to a prefix, and it may approve on main. Approving is not held to
+/// columns, so such a token may approve whatever any change touches.
+/// A token that allows nothing is refused.
+pub(super) fn approves_everything(token: &Reads<'_>) -> Result<bool, Denied> {
+    let scope = token.scope()?;
+    Ok(scope.key_prefix.as_deref() == Some("")
+        && token.check(Operation::Approve, MAIN_BRANCH, "").is_ok())
+}
+
 /// Asks the token about one key. Keys a token names are text.
 fn allowed(token: &Reads<'_>, operation: Operation, branch: &str, key: &[u8]) -> Result<(), Reply> {
     let key = std::str::from_utf8(key).map_err(|_| no_permission(Denied::OutOfScope))?;

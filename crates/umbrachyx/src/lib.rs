@@ -9,6 +9,7 @@ pub mod hamt;
 pub mod keys;
 pub mod log;
 pub mod mcp;
+mod reads_report;
 mod report;
 pub mod server;
 #[cfg(test)]

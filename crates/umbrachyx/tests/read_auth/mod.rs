@@ -162,6 +162,10 @@ pub struct Client {
 }
 
 impl Client {
+    pub fn new(writer: TcpStream, reader: BufReader<TcpStream>) -> Self {
+        Self { writer, reader }
+    }
+
     pub fn ask(&mut self, args: &[&str]) -> Resp {
         let mut bytes = format!("*{}\r\n", args.len()).into_bytes();
         for arg in args {

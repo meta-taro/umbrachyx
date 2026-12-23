@@ -71,16 +71,17 @@ impl From<StoreError> for Stopped {
     }
 }
 
+/// The answer, or the refusal to send instead.
 pub(super) fn answer(
     writer: &Writer,
     served: &str,
     reads: &Reads<'_>,
     question: &Question,
-) -> Reply {
+) -> Result<Value, Reply> {
     match answer_to(writer, served, reads, question) {
-        Ok(answer) => Reply::Bulk(Some(answer.to_string().into_bytes())),
-        Err(Stopped::Token(denied)) => no_permission(denied),
-        Err(Stopped::Refused(refusal)) => refusal.reply(),
+        Ok(answer) => Ok(answer),
+        Err(Stopped::Token(denied)) => Err(no_permission(denied)),
+        Err(Stopped::Refused(refusal)) => Err(refusal.reply()),
     }
 }
 

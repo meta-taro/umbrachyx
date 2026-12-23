@@ -31,11 +31,12 @@
 
 use serde_json::{Value, json};
 
+use super::reads::Recorder;
 use super::resp::Reply;
 use super::session::Session;
 use crate::log::Engine;
 use crate::report;
-use crate::store::{CommitId, Inspect, StoreError, Writer, short};
+use crate::store::{CommitId, Inspect, StoreError, short};
 
 mod scoped;
 
@@ -102,13 +103,14 @@ impl Refusal {
 /// that name. `name` is upper case; `served` is the branch this server
 /// writes to.
 pub(super) fn answer(
-    writer: &Writer,
+    recorder: &Recorder<'_>,
     served: &str,
     session: &Session,
     require_auth: bool,
     name: &str,
     args: &[Vec<u8>],
 ) -> Option<Reply> {
+    let writer = recorder.writer;
     let question = read(name, args)?;
     // Before the arguments are faulted: a connection that must
     // authenticate is told that first.
@@ -121,7 +123,15 @@ pub(super) fn answer(
         Err(error) => return Some(Reply::Error(format!("ERR {error}"))),
     };
     if let Some(token) = token {
-        return Some(scoped::answer(writer, served, &token, &question));
+        let answer = match scoped::answer(writer, served, &token, &question) {
+            Ok(answer) => answer,
+            Err(refused) => return Some(refused),
+        };
+        let (at, key, listed) = recorded(&question, &answer);
+        return Some(match recorder.note(Some(&token), name, &at, &key, listed) {
+            Ok(()) => Reply::Bulk(Some(answer.to_string().into_bytes())),
+            Err(refused) => refused,
+        });
     }
     let served = served.to_owned();
     Some(
@@ -164,6 +174,26 @@ fn read(name: &str, args: &[Vec<u8>]) -> Option<Result<Question, String>> {
         _ => return None,
     };
     Some(question)
+}
+
+/// What the record of a question answered says: where it read, the key
+/// or where a listing began, and for a listing how many rows it returned.
+/// Which branches and tables there are names no key, and is a listing of
+/// none.
+fn recorded(question: &Question, answer: &Value) -> (String, Vec<u8>, Option<usize>) {
+    let rows = |field: &str| answer[field].as_array().map(Vec::len);
+    match question {
+        Question::Branches => (String::new(), Vec::new(), rows("branches")),
+        Question::Tables => (String::new(), Vec::new(), rows("tables")),
+        Question::Cells { branch, after } => (
+            branch.clone(),
+            after.clone().unwrap_or_default(),
+            rows("cells"),
+        ),
+        Question::History { branch, key } => (branch.clone(), key.clone(), None),
+        Question::Log { branch } => (branch.clone(), Vec::new(), rows("commits")),
+        Question::Diff { from, to } => (format!("{from}..{to}"), Vec::new(), rows("changes")),
+    }
 }
 
 /// Branch and commit names are text; keys may be any bytes.

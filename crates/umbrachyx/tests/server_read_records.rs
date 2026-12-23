@@ -1,0 +1,237 @@
+//! Reads over the Redis protocol are recorded when made under a token:
+//! the token's holder, the command, the branch and the key, or for a
+//! listing what it asked and how many keys came back. `UMBRA.READS`
+//! answers who read what, to a token that may approve every key and to
+//! nobody else. A connection without `AUTH` holds no token, and its reads
+//! are not recorded.
+//!
+//! The data is synthetic.
+
+mod read_auth;
+
+use read_auth::*;
+use umbrachyx::store::{READS_SYNC_WITHIN, Writer};
+
+const NOT_AN_APPROVER: &str =
+    "NOPERM only a token that may approve every key may ask who read what";
+
+/// A token that may read and approve under `prefix`, as a person who
+/// reviews holds.
+fn approver(root: &KeyPair, prefix: &str) -> String {
+    text(
+        &capability::issue(
+            root,
+            &Grant {
+                operations: &[Operation::Read, Operation::Approve],
+                key_prefix: prefix,
+                columns: &["gems"],
+                purpose: PURPOSE,
+                expires: SystemTime::now() + DAY,
+                subject: "person:lead",
+                branch: BRANCH,
+            },
+        )
+        .expect("issues"),
+    )
+}
+
+/// Each read as (who, operation, at, key, listed).
+fn reads_of(answer: &Value) -> Vec<(String, String, String, String, Option<u64>)> {
+    answer["reads"]
+        .as_array()
+        .expect("a list of reads")
+        .iter()
+        .map(|read| {
+            (
+                read["who"].as_str().expect("who").to_owned(),
+                read["operation"].as_str().expect("operation").to_owned(),
+                read["at"].as_str().expect("at").to_owned(),
+                read["key"].as_str().expect("a text key").to_owned(),
+                read["listed"].as_u64(),
+            )
+        })
+        .collect()
+}
+
+fn read(
+    who: &str,
+    operation: &str,
+    at: &str,
+    key: &str,
+    listed: Option<u64>,
+) -> (String, String, String, String, Option<u64>) {
+    (
+        who.to_owned(),
+        operation.to_owned(),
+        at.to_owned(),
+        key.to_owned(),
+        listed,
+    )
+}
+
+#[test]
+fn a_tokens_reads_are_recorded_with_its_holder_and_keys() {
+    let dir = TempDir::new("recorded");
+    let root = KeyPair::new();
+    let mut served = start(&dir, |server| server.public_key(root.public()));
+    let client = &mut served.client;
+    client.auth(&agent(&root));
+
+    assert_eq!(client.text(&["GET", "player/7/gems"]), "530");
+    assert_eq!(client.ask(&["TTL", "player/7/gems"]), Resp::Integer(-1));
+    let (_, keys) = client.scan("0", "100");
+    assert_eq!(keys.len(), 1);
+    client.json(&["UMBRA.HISTORY", BRANCH, "player/7/gems"]);
+    client.json(&["UMBRA.CELLS", BRANCH]);
+    // Refused before the key is looked at: nothing was read.
+    assert!(
+        client
+            .refusal(&["GET", "player/8/gems"])
+            .starts_with("NOPERM ")
+    );
+    client.auth(&approver(&root, ""));
+
+    let answer = client.json(&["UMBRA.READS", "HOLDER", AGENT]);
+
+    assert_eq!(
+        reads_of(&answer),
+        [
+            read(AGENT, "GET", BRANCH, "player/7/gems", None),
+            read(AGENT, "TTL", BRANCH, "player/7/gems", None),
+            read(AGENT, "SCAN", BRANCH, "", Some(1)),
+            read(AGENT, "UMBRA.HISTORY", BRANCH, "player/7/gems", None),
+            read(AGENT, "UMBRA.CELLS", BRANCH, "", Some(1)),
+        ]
+    );
+    assert!(
+        answer["reads"][0]["time_us"]
+            .as_u64()
+            .is_some_and(|time| time > 0)
+    );
+    assert!(!answer.to_string().contains("530"), "no value is recorded");
+}
+
+#[test]
+fn reads_without_a_token_are_not_recorded() {
+    let dir = TempDir::new("no-token");
+    let root = KeyPair::new();
+    let mut served = start(&dir, |server| server.public_key(root.public()));
+    let client = &mut served.client;
+
+    assert_eq!(client.text(&["GET", "player/7/gems"]), "530");
+    client.auth(&approver(&root, ""));
+
+    let answer = client.json(&["UMBRA.READS", "KEY", "player/7/gems"]);
+
+    assert_eq!(reads_of(&answer), []);
+}
+
+#[test]
+fn a_keys_reads_include_the_listings_that_may_have_returned_it() {
+    let dir = TempDir::new("by-key");
+    let root = KeyPair::new();
+    let mut served = start(&dir, |server| server.public_key(root.public()));
+    let client = &mut served.client;
+    client.auth(&reads(&root, "player/"));
+    client.text(&["GET", "player/8/gems"]);
+    client.text(&["GET", "player/7/gems"]);
+    client.ask(&["SCAN", "0", "MATCH", "player/7*", "COUNT", "100"]);
+    client.ask(&["SCAN", "0", "MATCH", "guild/*", "COUNT", "100"]);
+    client.auth(&approver(&root, ""));
+
+    let answer = client.json(&["UMBRA.READS", "KEY", "player/7/gems"]);
+
+    assert_eq!(
+        reads_of(&answer),
+        [
+            read(AGENT, "GET", BRANCH, "player/7/gems", None),
+            read(AGENT, "SCAN", BRANCH, "player/7*", Some(1)),
+        ]
+    );
+    assert_eq!(answer["next"], Value::Null);
+}
+
+#[test]
+fn reads_come_a_page_at_a_time() {
+    let dir = TempDir::new("pages");
+    let root = KeyPair::new();
+    let mut served = start(&dir, |server| server.public_key(root.public()));
+    let client = &mut served.client;
+    client.auth(&agent(&root));
+    for _ in 0..3 {
+        client.text(&["GET", "player/7/gems"]);
+    }
+    client.auth(&approver(&root, ""));
+
+    let first = client.json(&["UMBRA.READS", "HOLDER", AGENT, "LIMIT", "2"]);
+    let next = first["next"].as_u64().expect("more follow").to_string();
+    let second = client.json(&["UMBRA.READS", "HOLDER", AGENT, "LIMIT", "2", "AFTER", &next]);
+
+    assert_eq!(reads_of(&first).len(), 2);
+    assert_eq!(reads_of(&second).len(), 1);
+    assert_eq!(second["next"], Value::Null);
+    let late = client.json(&[
+        "UMBRA.READS",
+        "HOLDER",
+        AGENT,
+        "SINCE",
+        &u64::MAX.to_string(),
+    ]);
+    assert_eq!(reads_of(&late), []);
+}
+
+#[test]
+fn only_a_token_that_may_approve_every_key_asks_who_read_what() {
+    let dir = TempDir::new("who-asks");
+    let root = KeyPair::new();
+    let mut served = start(&dir, |server| {
+        server.public_key(root.public()).require_auth(true)
+    });
+    let client = &mut served.client;
+
+    assert_eq!(client.refusal(&["UMBRA.READS", "HOLDER", AGENT]), NOAUTH);
+    for token in [agent(&root), approver(&root, "player/")] {
+        client.auth(&token);
+        for asked in [
+            ["HOLDER", AGENT],
+            ["KEY", "player/7/gems"],
+            ["KEY", "nobody"],
+        ] {
+            let refusal = client.refusal(&["UMBRA.READS", asked[0], asked[1]]);
+            assert_eq!(refusal, NOT_AN_APPROVER);
+        }
+    }
+    client.auth(&approver(&root, ""));
+    assert!(client.json(&["UMBRA.READS", "HOLDER", AGENT])["reads"].is_array());
+}
+
+#[test]
+fn reads_with_nothing_written_reach_the_log_within_the_bound() {
+    let dir = TempDir::new("bound");
+    let root = KeyPair::new();
+    let committer = Committer::start(seeded(&dir));
+    let writer: Writer = committer.writer();
+    let server = Server::new(BRANCH, committer.writer(), committer.reader())
+        .expect("serves a branch")
+        .public_key(root.public());
+    let listener = TcpListener::bind("127.0.0.1:0").expect("binds");
+    let address = listener.local_addr().expect("has an address");
+    thread::spawn(move || server.serve(listener));
+    let stream = TcpStream::connect(address).expect("connects");
+    let reader = BufReader::new(stream.try_clone().expect("clones"));
+    let mut client = Client::new(stream, reader);
+    client.auth(&agent(&root));
+    let records = writer.ask(|store| store.reads().len()).expect("asks");
+
+    client.text(&["GET", "player/7/gems"]);
+
+    let deadline = std::time::Instant::now() + READS_SYNC_WITHIN * 20;
+    while writer.has_pending_reads() && std::time::Instant::now() < deadline {
+        thread::sleep(READS_SYNC_WITHIN / 10);
+    }
+    assert!(!writer.has_pending_reads(), "synced without a write");
+    let kept = writer.ask(|store| store.reads().len()).expect("asks");
+    assert_eq!(kept, records + 1);
+    drop(client);
+    drop(committer);
+}
