@@ -1969,6 +1969,14 @@ is.
   - A `GET` without a token is where it was. A `GET` under a token costs
     about 9% more (medians 1.46 and 1.34 M/s): the time, copying its
     fields, and a lock no sync holds.
+  - **Again, once the reads held were bounded, refused reads recorded
+    and every read command recorded** (the same laptop, this build only,
+    three runs at each pace, the machine somewhat busier): `GET` without
+    `AUTH` 1.47 to 1.56 M/s, under a token 1.33 to 1.36 M/s; a `SET`
+    with nothing reading 4.0 ms, p99 5.0 to 6.6 ms; with a token reading
+    100,000 `GET`s a second 4.0 ms, p99 5.1 to 5.4 ms; with one reading
+    as fast as it can 3.9 ms, p99 5.1 to 6.4 ms. Where the third try
+    left them, within the spread of runs.
 - Not taken:
   - **Syncing a read's record before answering it.** Every recorded read
     would wait for a sync, about 4 ms here, where it takes well under a
