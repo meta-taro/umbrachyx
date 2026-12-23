@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **A `SCAN ... MATCH` pattern is matched in time linear in the key.**
+  The matcher tried every way each `*` could stretch, so a pattern such
+  as `*?*?*?*?*?*?*?*?*?*?*?*?*?*?x` took about a second for one 30-byte
+  key, on the serving thread. It now keeps only the last `*` to go back
+  to, and answers the same for every pattern; the same matcher finds
+  which recorded listings a key may have come back in.
 - **Reads are recorded.** Every read made under a capability token (an
   MCP session, or a Redis connection that sent `AUTH`) is a record in
   the log: the token's holder, the time, the branch or revisions, the

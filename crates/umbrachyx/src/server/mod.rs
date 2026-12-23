@@ -70,10 +70,6 @@ mod tls;
 
 pub use history::MAX_PAGE;
 
-/// Whether `key` matches a glob as `SCAN` reads one.
-pub(crate) fn glob(pattern: &[u8], key: &[u8]) -> bool {
-    keys::matches(pattern, key)
-}
 use resp::{Command, Reply};
 use session::Session;
 pub use session::UNAUTHENTICATED;

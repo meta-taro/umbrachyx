@@ -1860,7 +1860,10 @@ is.
   tool over MCP, the same answer: the reads oldest first, numbered in log
   order, a page at a time, `next` to send back as `AFTER`. A key's page
   includes every listing that could have returned it, so it says who may
-  have seen the key, never less. Only a token that may approve every key
+  have seen the key, never less: a `SCAN`'s pattern is matched against
+  the key in time linear in the key, whatever the agent wrote (a pattern
+  made to backtrack took about a second a record with the matcher `SCAN`
+  had, which now uses the linear one too). Only a token that may approve every key
   (its key prefix is empty and it may approve on `main`; approving is not
   held to columns) asks; any other token is refused in fixed words, the
   same whatever it asks. A Redis connection without `AUTH` is answered,

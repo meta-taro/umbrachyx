@@ -70,7 +70,7 @@ pub fn covers(read: &Read<'_>, key: &[u8]) -> bool {
         return read.key == key;
     }
     match read.operation {
-        SCAN => read.key.is_empty() || crate::server::glob(read.key, key),
+        SCAN => read.key.is_empty() || crate::glob::matches(read.key, key),
         CELLS => key > read.key,
         READS => false,
         _ => true,
@@ -145,7 +145,26 @@ fn row(number: u64, read: &Read<'_>) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use super::*;
+
+    /// A pattern an agent chose is matched where commits are written:
+    /// one made to backtrack must cost no more than any other.
+    #[test]
+    fn a_recorded_pattern_made_to_backtrack_is_matched_at_once() {
+        let read = listing(SCAN, b"*?*?*?*?*?*?*?*?*?*?*?*?*?*?x");
+        let key = [b'a'; 30];
+        let started = Instant::now();
+
+        assert!(!covers(&read, &key));
+
+        assert!(
+            started.elapsed() < Duration::from_millis(50),
+            "{:?}",
+            started.elapsed()
+        );
+    }
 
     fn listing(operation: &'static str, key: &'static [u8]) -> Read<'static> {
         Read {

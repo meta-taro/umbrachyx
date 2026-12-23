@@ -36,6 +36,7 @@ use super::reads::Recorder;
 use super::resp::Reply;
 use super::session::{self, Session, no_permission};
 use crate::capability::{Denied, Reads};
+use crate::glob;
 use crate::store::View;
 use crate::tree::Bytes;
 
@@ -121,7 +122,7 @@ fn scan<'o>(
     let next = if has_more { skip + count } else { 0 };
     let keys: Vec<Reply> = keys
         .into_iter()
-        .filter(|key| pattern.is_none_or(|pattern| matches(pattern, key)))
+        .filter(|key| pattern.is_none_or(|pattern| glob::matches(pattern, key)))
         .map(|key| Reply::Bulk(Some(key.to_vec())))
         .collect();
     let listed = keys.len();
@@ -178,91 +179,4 @@ fn scan_options(options: &[Vec<u8>]) -> Option<(Option<&[u8]>, usize)> {
         rest = tail;
     }
     rest.is_empty().then_some((pattern, count))
-}
-
-/// Whether `key` matches a glob as Redis writes them: `*` for any run, `?`
-/// for one byte, `[abc]`, `[^abc]` and `[a-z]` for one of a set, and `\` to
-/// take the next byte as it is.
-pub(super) fn matches(pattern: &[u8], key: &[u8]) -> bool {
-    match pattern.split_first() {
-        None => key.is_empty(),
-        Some((b'*', rest)) => (0..=key.len()).any(|skip| matches(rest, &key[skip..])),
-        Some((b'?', rest)) => !key.is_empty() && matches(rest, &key[1..]),
-        Some((b'[', rest)) => {
-            let Some((&first, key_rest)) = key.split_first() else {
-                return false;
-            };
-            match class(rest, first) {
-                Some((true, after)) => matches(after, key_rest),
-                Some((false, _)) => false,
-                // No closing `]`: the `[` is an ordinary byte.
-                None => first == b'[' && matches(rest, key_rest),
-            }
-        }
-        Some((b'\\', [escaped, rest @ ..])) => {
-            key.first() == Some(escaped) && matches(rest, &key[1..])
-        }
-        Some((&byte, rest)) => key.first() == Some(&byte) && matches(rest, &key[1..]),
-    }
-}
-
-/// Whether `byte` is in the set that starts `pattern` (just after `[`), and
-/// the pattern after its `]`; `None` if there is no `]`.
-fn class(pattern: &[u8], byte: u8) -> Option<(bool, &[u8])> {
-    let (negated, mut rest) = match pattern.split_first() {
-        Some((b'^', rest)) => (true, rest),
-        _ => (false, pattern),
-    };
-    let mut found = false;
-    loop {
-        match rest {
-            [] => return None,
-            [b']', after @ ..] => return Some((found != negated, after)),
-            [b'\\', escaped, after @ ..] => {
-                found |= *escaped == byte;
-                rest = after;
-            }
-            [low, b'-', high, after @ ..] if *high != b']' => {
-                let (low, high) = ((*low).min(*high), (*low).max(*high));
-                found |= (low..=high).contains(&byte);
-                rest = after;
-            }
-            [single, after @ ..] => {
-                found |= *single == byte;
-                rest = after;
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::matches;
-
-    #[test]
-    fn globs_match_as_redis_does() {
-        let cases: [(&str, &str, bool); 14] = [
-            ("*", "", true),
-            ("player/*", "player/7/gems", true),
-            ("player/*", "players/7", false),
-            ("h?llo", "hello", true),
-            ("h?llo", "hllo", false),
-            ("h[ae]llo", "hallo", true),
-            ("h[ae]llo", "hillo", false),
-            ("h[^e]llo", "hallo", true),
-            ("h[^e]llo", "hello", false),
-            ("h[a-b]llo", "hbllo", true),
-            ("h[a-b]llo", "hcllo", false),
-            ("a\\*b", "a*b", true),
-            ("a\\*b", "axb", false),
-            ("a[b", "a[b", true),
-        ];
-        for (pattern, key, expected) in cases {
-            assert_eq!(
-                matches(pattern.as_bytes(), key.as_bytes()),
-                expected,
-                "{pattern} against {key}"
-            );
-        }
-    }
 }
