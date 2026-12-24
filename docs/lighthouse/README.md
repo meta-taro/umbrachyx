@@ -32,3 +32,25 @@ The axe output is in [`../a11y/`](../a11y/).
 |---|---|---|---|---|---|
 | en | 0 | 1 | 0 | 1 | `scrollable-region-focusable` (serious, the command block), `empty-table-header` (minor) |
 | ja | 0 | 1 | 0 | 1 | the same two |
+
+## 2026-12-25, after: served locally
+
+The pages as committed on `feat/lp-seo`, served by
+`python3 -m http.server --bind 127.0.0.1` from `site/` on the same laptop,
+measured the same way. Served from 127.0.0.1, the analytics loader does
+not run (it loads only on the published host), so these numbers do not
+include Google Analytics, and a local server has no CDN or HTTPS. **The
+live site is to be measured again once this is published**, and those
+are the numbers to compare with the "before" ones.
+
+| page | form factor | performance | accessibility | best practices | SEO |
+|---|---|---|---|---|---|
+| en | mobile | 100 (100/100/100) | 100 (100/100/100) | 100 (100/100/100) | 100 (100/100/100) |
+| en | desktop | 100 (100/100/100) | 100 (100/100/100) | 100 (100/100/100) | 100 (100/100/100) |
+| ja | mobile | 100 (100/100/100) | 100 (100/100/100) | 100 (100/100/100) | 100 (100/100/100) |
+| ja | desktop | 100 (100/100/100) | 100 (100/100/100) | 100 (100/100/100) | 100 (100/100/100) |
+
+| page | critical | serious | moderate | minor | rules |
+|---|---|---|---|---|---|
+| en | 0 | 0 | 0 | 0 | |
+| ja | 0 | 0 | 0 | 0 | |
