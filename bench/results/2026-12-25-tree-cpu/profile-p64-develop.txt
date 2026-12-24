@@ -1,0 +1,68 @@
+total samples 6156 (1 ms each)
+   2815   45.7%  umbrachyx-tree
+   2410   39.1%  resp commits
+    244    4.0%  resp loop 1
+    243    3.9%  resp loop 0
+    242    3.9%  resp loop 2
+    202    3.3%  resp loop 3
+
+== umbrachyx-tree: 2815 samples ==  self top
+   13.8%  _platform_memcmp
+   13.5%  _platform_memmove
+   11.6%  tree::insert_into
+    9.2%  tree::node::with_values
+    6.0%  NtN::tree::node::search
+    4.4%  sync::Arc::NtB6_4::index
+    3.2%  mRY9FNn
+    2.8%  _rjem_je_edata_heap_remove_first
+    2.1%  store::head::enter
+    2.1%  vec::into_iter::IntoIter::EEEB6_
+    1.9%  drop_glue::tree::node::Node
+    1.8%  drop_glue::tree::node::Keys
+    1.8%  tree::node::split_internal
+    1.8%  _rjem_je_arena_ptr_array_flush
+    1.6%  hamt::collect
+    1.6%  ops::drop::Drop::drop
+    1.5%  _rjem_sdallocx
+    1.5%  _rjem_malloc
+    1.2%  _rjem_sdallocx.cold.1
+    1.1%  do_rallocx
+    1.0%  _rjem_je_arena_ralloc
+    0.9%  tree::insert_into::from_iter::B_
+    0.8%  head::e_8::enter::T
+    0.8%  p_::Hamt::sorted_entries::r_
+    0.7%  tree::node::push
+   inclusive top
+  100.0%  _pthread_start
+  100.0%  mRY9FNn
+  100.0%  thread_start
+   87.7%  store::head::enter
+   73.5%  tree::insert_into
+   73.5%  tree::insert_sorted_telling
+   22.3%  tree::insert_into::from_iter::B_
+   22.3%  tree::node::with_values
+   13.8%  _platform_memcmp
+   13.8%  NtN::tree::node::search
+   13.5%  _platform_memmove
+   12.3%  committer::FileStorage::take_in_entered::XycdJbAF
+    9.6%  sync::Arc::NtB6_4::index
+    9.1%  store::head::Entered::XycdJbAF
+    9.1%  tree::node::Node::drop_slow
+    9.1%  drop_glue::tree::node::Node
+    6.9%  _rjem_sdallocx
+    5.3%  tree::node::cut_gathered
+    4.7%  NtCs6::uZF_5all::raw_vec::finish_grow
+    4.6%  raw_vec::reserve::do_reserve_and_handle::Global
+    4.5%  vec::into_iter::IntoIter::EEEB6_
+    4.4%  hamt::sorted_entries
+    4.0%  do_rallocx
+    3.9%  _rjem_je_tcache_alloc_small_hard
+    3.8%  _rjem_je_malloc_default
+    3.8%  _rjem_je_arena_ptr_array_fill_small
+    3.1%  store::head::Cells::drop_slow
+    3.1%  drop_glue::store::head::Cells
+    2.8%  _rjem_je_bin_refill_slabcur_no_fresh_slab
+    2.8%  _rjem_je_edata_heap_remove_first
+    2.8%  p_::Hamt::sorted_entries::r_
+    2.8%  _rjem_je_sdallocx_default
+    2.6%  _rjem_je_arena_ralloc
