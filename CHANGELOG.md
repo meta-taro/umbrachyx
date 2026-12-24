@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **The thread that writes does less for each `SET`.** A serving thread
+  seals the value of a `SET` to a table with history itself, once the
+  store has sealed for the key's subject, as it already did for
+  `plain-async` puts. Naming a commit hashes its fields in place and
+  copies the fixed-size ones as arrays; every name is the same as
+  before. On a 4-processor x86 CI runner, 50 clients sending 64 `SET`s
+  at a time were served 9.2% faster (429,000 to 469,000 a second, every
+  round) and, with the fixes of the review, 11.8% faster on a second
+  runner (281,000 to 314,000); clients that wait for each reply moved
+  between −3.9% and +4.4%. A `SET`
+  whose value was sealed under a key erased meanwhile is sent again for
+  the store to seal, so clients see no new error. `docs/decisions.md`,
+  under the serving threads (#68).
 - **A `SCAN ... MATCH` pattern is matched in time linear in the key.**
   The matcher tried every way each `*` could stretch, so a pattern such
   as `*?*?*?*?*?*?*?*?*?*?*?*?*?*?x` took about a second for one 30-byte

@@ -925,6 +925,22 @@ impl Writer {
         self.queue(Request::If(expected, Box::new(request)), len)
     }
 
+    /// As [`Writer::send`], for edits whose values
+    /// [`View::sealed_early`](super::View::sealed_early) sealed: the
+    /// store holds them as they are.
+    /// They are refused, with [`StoreError::SealedBeforeErasure`] and
+    /// nothing written, if their subject's key was erased meanwhile.
+    pub fn send_sealed(&self, branch: &str, edits: Vec<Edit>, provenance: Provenance) -> Pending {
+        let request = CommitRequest {
+            branch: branch.to_owned(),
+            edits,
+            provenance,
+            once: None,
+        };
+        let len = len_of(&request);
+        self.queue(Request::SealedCommit(request), len)
+    }
+
     /// As [`Writer::send`] or [`Writer::send_if`], for a commit asked for
     /// as a whole: one that names itself with a `once` is written once
     /// however many times it is sent, and answered with the same commit
@@ -1158,7 +1174,13 @@ fn commit_request(branch: &str, edits: Vec<Edit>, provenance: Provenance) -> (Re
 /// A commit asked for as a whole, and the bytes it adds to a group's
 /// payload.
 fn request_of(request: CommitRequest) -> (Request, usize) {
-    let len = commit_len(
+    let len = len_of(&request);
+    (Request::Commit(request), len)
+}
+
+/// The bytes a commit adds to a group's payload.
+fn len_of(request: &CommitRequest) -> usize {
+    commit_len(
         &request.branch,
         &request.provenance.who,
         &request.provenance.why,
@@ -1166,8 +1188,7 @@ fn request_of(request: CommitRequest) -> (Request, usize) {
         false,
         request.once.as_deref(),
         &request.edits,
-    );
-    (Request::Commit(request), len)
+    )
 }
 
 /// What [`Writer::hold_early`] did with the puts it kept.

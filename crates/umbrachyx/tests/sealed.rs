@@ -250,6 +250,108 @@ fn readers_on_other_threads_read_as_written() {
     );
 }
 
+/// A commit whose value the sending thread sealed is kept as it was
+/// sealed: the log holds those bytes and not the value in the clear, and
+/// the value reads back as written, also at the commit and after the
+/// store is opened again.
+#[test]
+fn a_commit_sealed_by_its_sender_is_the_commit_the_store_would_make() {
+    let dir = TempDir::new("sent-sealed");
+    let committer = Committer::start(dir.open().expect("opens"));
+    let writer = committer.writer();
+    // The subject has no key yet: only the store makes keys.
+    let view = committer.reader().view();
+    assert_eq!(view.sealed_early(b"player/42/gems", b"95"), None);
+    writer
+        .commit(
+            MAIN_BRANCH,
+            vec![set("player/42/gems", "95")],
+            by("a", "grant"),
+        )
+        .expect("commits");
+
+    let view = committer.reader().view();
+    let sealed = view
+        .sealed_early(b"player/42/gems", b"96")
+        .expect("the subject has a key the store sealed with");
+    let edit = Edit {
+        key: b"player/42/gems".to_vec(),
+        value: Some(sealed.clone()),
+    };
+    let id = writer
+        .send_sealed(MAIN_BRANCH, vec![edit], by("a", "grant"))
+        .wait()
+        .expect("commits");
+    let read = text(
+        committer
+            .reader()
+            .view()
+            .get(MAIN_BRANCH, b"player/42/gems"),
+    );
+    drop(committer);
+    let log = std::fs::read(dir.log()).expect("reads the log");
+    let reopened = dir.open().expect("reopens");
+
+    assert!(contains(&log, &sealed));
+    assert!(!contains(&sealed, b"96"));
+    assert_eq!(read.as_deref(), Some("96"));
+    assert_eq!(
+        text(reopened.get(MAIN_BRANCH, b"player/42/gems")).as_deref(),
+        Some("96")
+    );
+    let at = reopened
+        .get_at(&id, b"player/42/gems")
+        .expect("knows the commit");
+    assert_eq!(text(at).as_deref(), Some("96"));
+}
+
+/// A value sealed by its sender under a key that was erased before the
+/// commit was written is refused, with nothing written: written as it
+/// is, it would be answered as made and read as erased.
+#[test]
+fn a_commit_sealed_before_its_subject_was_erased_is_refused() {
+    let dir = TempDir::new("sealed-then-erased");
+    let committer = Committer::start(dir.open().expect("opens"));
+    committer
+        .writer()
+        .commit(
+            MAIN_BRANCH,
+            vec![set("player/42/gems", "95")],
+            by("a", "grant"),
+        )
+        .expect("commits");
+    let sealed = committer
+        .reader()
+        .view()
+        .sealed_early(b"player/42/gems", b"96")
+        .expect("the subject has a key the store sealed with");
+    let mut store = committer.stop();
+    let records = store.log_records();
+    assert!(
+        store
+            .erase(b"player/42", by("ops", "asked to be forgotten"))
+            .expect("erases")
+    );
+    let committer = Committer::start(store);
+
+    let edit = Edit {
+        key: b"player/42/gems".to_vec(),
+        value: Some(sealed),
+    };
+    let answer = committer
+        .writer()
+        .send_sealed(MAIN_BRANCH, vec![edit], by("a", "grant"))
+        .wait();
+    let store = committer.stop();
+
+    assert!(
+        matches!(answer, Err(StoreError::SealedBeforeErasure(ref key)) if key == b"player/42/gems"),
+        "{answer:?}"
+    );
+    // The erasure and nothing after it.
+    assert_eq!(store.log_records(), records + 1);
+}
+
 /// A key the log needs and the key file lacks is refused when opening,
 /// before anything is written that could cut the key file.
 #[test]

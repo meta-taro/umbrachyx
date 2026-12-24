@@ -64,6 +64,8 @@ mod history;
 mod keys;
 mod reads;
 mod replication;
+#[cfg(test)]
+mod resend_tests;
 pub mod resp;
 mod review;
 mod session;
@@ -486,9 +488,9 @@ impl Server {
     /// keeps no history. Tables are declared while no server holds the
     /// log, so the view this reads cannot be behind on them.
     fn set(&self, key: &[u8], value: &[u8], once: Option<String>, session: &Session) -> Step {
-        let edit = Edit {
+        let edit = |value: Vec<u8>| Edit {
             key: key.to_vec(),
-            value: Some(value.to_vec()),
+            value: Some(value),
         };
         let view = self.reader.view();
         if let Some(once) = once {
@@ -497,23 +499,28 @@ impl Server {
             }
             let request = CommitRequest {
                 branch: self.branch.to_string(),
-                edits: vec![edit],
+                edits: vec![edit(value.to_vec())],
                 provenance: session.provenance("SET"),
                 once: Some(once),
             };
             return Step::Sent(self.writer.send_request(request, None));
         }
         if let Some(held) = view.held_early(key, value) {
-            return Step::Early(Edit {
-                key: edit.key,
-                value: Some(held),
-            });
+            return Step::Early(edit(held));
         }
         if view.is_plain(key) {
-            return Step::Put(self.writer.put(vec![edit]));
+            return Step::Put(self.writer.put(vec![edit(value.to_vec())]));
         }
         let provenance = session.provenance("SET");
-        Step::Sent(self.writer.send(&self.branch, vec![edit], provenance))
+        // Sealed here when this thread can, so that the one thread that
+        // writes, which every SET waits for, need not.
+        if let Some(sealed) = view.sealed_early(key, value) {
+            let edits = vec![edit(sealed)];
+            let commit = self.writer.send_sealed(&self.branch, edits, provenance);
+            return Step::SentSealed(commit, value.to_vec());
+        }
+        let edits = vec![edit(value.to_vec())];
+        Step::Sent(self.writer.send(&self.branch, edits, provenance))
     }
 }
 
@@ -539,6 +546,10 @@ enum Step {
     Reply(Reply),
     /// A SET, answered once its write is durable.
     Sent(Pending),
+    /// As `Sent`, its value sealed by the serving thread, and the value
+    /// in the clear: sent again once, for the thread that writes to
+    /// seal, if its subject's key was erased before it was written.
+    SentSealed(Pending, Vec<u8>),
     /// A SET to a table that keeps no history, answered the same way.
     Put(PendingPut),
     /// A SET to a plain-async table, its value ready to be held: the
@@ -559,6 +570,44 @@ fn is_set(command: &Command) -> bool {
 /// the only kind a serving thread may hold itself.
 fn is_set_without_options(command: &Command) -> bool {
     is_set(command) && command.len() == 3
+}
+
+/// What became of a `SET` whose value the serving thread sealed.
+enum Polled {
+    Answered(Reply),
+    /// Its subject's key was erased before it was written, and nothing
+    /// was: it is sent again, for the thread that writes to seal.
+    SentAgain(Pending),
+    NotYet,
+}
+
+impl Server {
+    /// The reply to a `SET` whose value this thread sealed, if it has
+    /// been written or refused; sent again once if it was refused for a
+    /// key erased meanwhile (see [`Server::resend_set`]).
+    fn poll_sealed(&self, pending: &mut Pending, value: &mut Vec<u8>, session: &Session) -> Polled {
+        match pending.poll() {
+            Some(Err(StoreError::SealedBeforeErasure(key))) => {
+                let value = std::mem::take(value);
+                Polled::SentAgain(self.resend_set(key, value, session))
+            }
+            Some(answer) => Polled::Answered(set_reply(answer)),
+            None => Polled::NotYet,
+        }
+    }
+
+    /// A `SET` sent again as a commit for the thread that writes to seal:
+    /// its value was sealed under a key erased before it was written, and
+    /// nothing was. The client hears only how the second went, as it
+    /// would have had the store sealed the value in the first place.
+    fn resend_set(&self, key: Vec<u8>, value: Vec<u8>, session: &Session) -> Pending {
+        let edits = vec![Edit {
+            key,
+            value: Some(value),
+        }];
+        self.writer
+            .send(&self.branch, edits, session.provenance("SET"))
+    }
 }
 
 fn set_reply<T>(answer: Result<T, StoreError>) -> Reply {
