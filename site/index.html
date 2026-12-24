@@ -63,7 +63,8 @@
     <link rel="sitemap" type="application/xml" href="sitemap.xml" />
     <meta name="google-site-verification" content="rkE2Mg0ghcZ-H_UVv6_2hvQBgS3XpRj09SdzxDdAQlQ" />
     <!--
-      Google Analytics 4, page views only. It loads only on the published
+      Google Analytics 4, page views only, fetched after the page has
+      loaded. It loads only on the published
       site, so a copy opened from a clone or in CI sends nothing.
     -->
     <script>
@@ -74,10 +75,22 @@
         };
         window.gtag("js", new Date());
         window.gtag("config", "G-NQTG8SG4W4");
-        var ga = document.createElement("script");
-        ga.async = true;
-        ga.src = "https://www.googletagmanager.com/gtag/js?id=G-NQTG8SG4W4";
-        document.head.appendChild(ga);
+        // Fetched once the page has loaded and the browser is idle, so it
+        // does not hold back the first paint; the page view queued above
+        // is sent when it arrives.
+        var loadGa = function () {
+          var ga = document.createElement("script");
+          ga.async = true;
+          ga.src = "https://www.googletagmanager.com/gtag/js?id=G-NQTG8SG4W4";
+          document.head.appendChild(ga);
+        };
+        window.addEventListener("load", function () {
+          if ("requestIdleCallback" in window) {
+            window.requestIdleCallback(loadGa, { timeout: 3000 });
+          } else {
+            setTimeout(loadGa, 1);
+          }
+        });
       }
     </script>
     <script type="application/ld+json">
