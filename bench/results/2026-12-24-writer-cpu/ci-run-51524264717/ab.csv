@@ -1,0 +1,51 @@
+round,side,row,test,rps,p50_latency_ms,p99_latency_ms
+1,old,"8 clients",SET,74738.41,0.079,0.255
+1,old,"64 clients",SET,124223.60,0.319,1.799
+1,old,"256 clients",SET,150489.09,1.119,2.631
+1,old,"50 clients, 64 at a time",SET,429368.84,6.951,17.055
+1,old,"GET while 50 clients SET",GET,32846.11,0.023,0.167
+1,new,"8 clients",SET,70571.62,0.079,0.295
+1,new,"64 clients",SET,125156.45,0.319,1.423
+1,new,"256 clients",SET,144717.80,1.095,3.007
+1,new,"50 clients, 64 at a time",SET,478240.06,6.111,16.831
+1,new,"GET while 50 clients SET",GET,33602.15,0.023,0.175
+2,old,"8 clients",SET,74850.30,0.079,0.295
+2,old,"64 clients",SET,118273.21,0.391,1.151
+2,old,"256 clients",SET,146092.05,1.143,2.591
+2,old,"50 clients, 64 at a time",SET,429461.03,6.991,17.167
+2,old,"GET while 50 clients SET",GET,34376.07,0.023,0.151
+2,new,"8 clients",SET,71787.51,0.079,0.303
+2,new,"64 clients",SET,123762.38,0.359,1.215
+2,new,"256 clients",SET,145137.88,1.127,2.503
+2,new,"50 clients, 64 at a time",SET,468713.38,6.223,17.071
+2,new,"GET while 50 clients SET",GET,35143.21,0.015,0.167
+3,old,"8 clients",SET,73421.44,0.079,0.247
+3,old,"64 clients",SET,124069.48,0.335,1.223
+3,old,"256 clients",SET,143575.02,1.127,2.439
+3,old,"50 clients, 64 at a time",SET,430663.22,6.903,17.839
+3,old,"GET while 50 clients SET",GET,32900.15,0.023,0.143
+3,new,"8 clients",SET,71890.73,0.079,0.279
+3,new,"64 clients",SET,123915.74,0.359,1.151
+3,new,"256 clients",SET,147929.00,1.103,2.719
+3,new,"50 clients, 64 at a time",SET,480653.72,6.087,16.719
+3,new,"GET while 50 clients SET",GET,34007.82,0.015,0.247
+4,old,"8 clients",SET,67294.75,0.095,0.271
+4,old,"64 clients",SET,124223.60,0.335,1.255
+4,old,"256 clients",SET,147710.48,1.127,2.359
+4,old,"50 clients, 64 at a time",SET,419375.12,7.087,18.223
+4,old,"GET while 50 clients SET",GET,31892.84,0.023,0.207
+4,new,"8 clients",SET,68493.15,0.087,0.287
+4,new,"64 clients",SET,123456.79,0.327,1.255
+4,new,"256 clients",SET,141843.97,1.119,2.743
+4,new,"50 clients, 64 at a time",SET,460511.19,6.391,17.791
+4,new,"GET while 50 clients SET",GET,33184.00,0.023,0.151
+5,old,"8 clients",SET,67567.57,0.087,0.271
+5,old,"64 clients",SET,118835.41,0.391,1.167
+5,old,"256 clients",SET,148588.42,1.151,2.855
+5,old,"50 clients, 64 at a time",SET,416233.09,7.111,17.343
+5,old,"GET while 50 clients SET",GET,33134.53,0.023,0.175
+5,new,"8 clients",SET,67980.97,0.095,0.231
+5,new,"64 clients",SET,118976.80,0.375,1.191
+5,new,"256 clients",SET,143163.92,1.135,2.543
+5,new,"50 clients, 64 at a time",SET,453001.12,6.463,17.807
+5,new,"GET while 50 clients SET",GET,32446.46,0.023,0.215

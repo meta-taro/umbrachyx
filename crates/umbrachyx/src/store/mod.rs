@@ -58,6 +58,8 @@ mod plain;
 mod replica;
 mod replicas;
 mod seal;
+#[cfg(test)]
+mod sealed_commit_tests;
 mod siv;
 mod tables;
 mod unsynced;

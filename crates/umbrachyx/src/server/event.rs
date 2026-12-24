@@ -49,7 +49,8 @@ use super::resp::{self, Reply};
 use super::session::Session;
 use super::set::Conditional;
 use super::{
-    MAX_PENDING_OUT, READ_CHUNK, Server, Slot, Step, is_set, is_set_without_options, set_reply,
+    MAX_PENDING_OUT, Polled, READ_CHUNK, Server, Slot, Step, is_set, is_set_without_options,
+    set_reply,
 };
 use crate::log::Edit;
 use crate::store::{HeldEarly, Pending, PendingPut, Writer};
@@ -343,6 +344,9 @@ struct Connection {
 enum Outgoing {
     /// A `SET` being written.
     Waiting(Pending),
+    /// A `SET` whose value this thread sealed, being written, with the
+    /// value in the clear to send it again (see `Step::SentSealed`).
+    WaitingSealed(Pending, Vec<u8>),
     /// A `SET` to a table that keeps no history, being written.
     WaitingPut(PendingPut),
     /// A `SET` with a precondition, being written or refused.
@@ -448,7 +452,7 @@ impl Loop {
         let mut has_queued = false;
         for token in ready {
             if let Some(connection) = self.connections.get_mut(token) {
-                connection.deliver();
+                has_queued |= connection.deliver(&self.server);
                 let before = connection.unanswered.len();
                 connection.read(&self.server, &mut self.chunk);
                 has_queued |= connection.unanswered.len() > before;
@@ -564,25 +568,41 @@ impl Loop {
 impl Connection {
     /// Moves to `out` the replies of the `SET`s written since the last
     /// look, and what was held back behind them, as far as they are ready.
-    fn deliver(&mut self) {
+    ///
+    /// Returns whether it queued a write for the thread that writes: a
+    /// `SET` sent again.
+    fn deliver(&mut self, server: &Server) -> bool {
+        let mut has_queued = false;
         while let Some(front) = self.unanswered.front_mut() {
             match front {
                 Outgoing::Waiting(pending) => match pending.poll() {
                     Some(answer) => set_reply(answer).write_to(&mut self.out),
-                    None => return,
+                    None => return has_queued,
                 },
+                Outgoing::WaitingSealed(pending, value) => {
+                    match server.poll_sealed(pending, value, &self.session) {
+                        Polled::Answered(reply) => reply.write_to(&mut self.out),
+                        Polled::SentAgain(again) => {
+                            *front = Outgoing::Waiting(again);
+                            has_queued = true;
+                            continue;
+                        }
+                        Polled::NotYet => return has_queued,
+                    }
+                }
                 Outgoing::WaitingPut(pending) => match pending.poll() {
                     Some(answer) => set_reply(answer).write_to(&mut self.out),
-                    None => return,
+                    None => return has_queued,
                 },
                 Outgoing::WaitingIf(conditional) => match conditional.poll() {
                     Some(reply) => reply.write_to(&mut self.out),
-                    None => return,
+                    None => return has_queued,
                 },
                 Outgoing::Ready(reply) => reply.write_to(&mut self.out),
             }
             self.unanswered.pop_front();
         }
+        has_queued
     }
 
     /// Reads what has arrived and carries out the whole commands in it.
@@ -669,6 +689,11 @@ impl Connection {
                             // Replies go out in the order asked.
                             self.hold_early(server);
                             self.unanswered.push_back(Outgoing::Waiting(commit));
+                        }
+                        Some(Step::SentSealed(commit, value)) => {
+                            self.hold_early(server);
+                            let sealed = Outgoing::WaitingSealed(commit, value);
+                            self.unanswered.push_back(sealed);
                         }
                         Some(Step::Put(put)) => {
                             self.hold_early(server);

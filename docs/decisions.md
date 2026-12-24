@@ -1519,9 +1519,14 @@ checker to hold the shared secret that mints tokens.
     and read as erased. Naming a commit was also made cheaper with the
     same bytes hashed (the hasher for a large commit is boxed instead of
     moved with every name, and fixed-size fields are copied as arrays).
-    On one laptop, old and new in turn: the thread that writes took
-    about 11% less time for each `SET` sent 64 at a time, and the rate
-    rose about 4%. Not taken: handing each commit written back to the
+    The server sends such a `SET` again once, unsealed, so a client
+    never sees that refusal. On a 4-processor x86 CI runner, old and new
+    in turn over five rounds, `SET`s sent 64 at a time by 50 clients went
+    from 429,369 to 468,713 a second (+9.2%, every round); clients that
+    wait for each answer lost 3.9% from 8, 0.2% from 64 and 2.0% from
+    256 (better in 2, 3 and 1 rounds of 5), and a `GET` beside 50
+    writers gained 2.1%. On a laptop the thread that writes took about
+    11% less time for each `SET` sent 64 at a time. Not taken: handing each commit written back to the
     thread that sent it, to be freed there, changed nothing beyond the
     noise; what the thread that writes allocated was then freed
     elsewhere instead

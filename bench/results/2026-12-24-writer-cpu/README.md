@@ -52,4 +52,32 @@ The cells of a commit could not be made by the senders: each begins
 with the commit's name, which is a hash over the commit before it on
 the branch, known only to the thread that writes.
 
+## Linux CI, run 51524264717
+
+GitHub's public CI, `ubuntu-latest` with four virtual CPUs, Intel Xeon
+6975P-C (`ci-run-51524264717/machine.txt` is from the runner). Old is
+`develop` at `b59fe2e`, new is `6822ee5` (built from a trial commit on
+top of it that only adds the CI job: `06f87ec` in `commits.txt`). The
+command is `trial-overlap.sh <old> <new> 5` in this folder: a table
+with history, a fresh log and a million keys for each build in each
+round, old and new in turn, five rounds. Output in
+`ci-run-51524264717/ab.csv`, unedited.
+
+| Row | Old → new (medians) | Change | Rounds new was better |
+|---|---|---|---|
+| `SET`, 50 clients sending 64 at a time | 429,369 → 468,713 a second; p50 6.99 → 6.22 ms | +9.2% | 5 of 5 |
+| `GET` from one client while 50 write | 32,900 → 33,602 | +2.1% | 4 of 5 |
+| `SET`, 8 clients | 73,421 → 70,572 | −3.9% | 2 of 5 |
+| `SET`, 64 clients | 124,069 → 123,762 | −0.2% | 3 of 5 |
+| `SET`, 256 clients | 147,710 → 144,718 | −2.0% | 1 of 5 |
+
+The row the change is for gained in every round. The rows of clients
+that wait for each answer lost up to 3.9%, in fewer than half the
+rounds for 8 and 256 clients; a waiting client is as fast as one
+write's path and its sync, which this does not shorten, while the
+serving threads, two on this machine, now seal too. These runs were
+made before the fixes of the review (a `SET` refused for a key erased
+meanwhile is sent again, and the check also asks the ring), which add
+an allocation on the serving thread for each `SET` sent sealed.
+
 The release machines have not measured this.

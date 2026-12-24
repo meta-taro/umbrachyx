@@ -5,12 +5,14 @@
 - **The thread that writes does less for each `SET`.** A serving thread
   seals the value of a `SET` to a table with history itself, once the
   store has sealed for the key's subject, as it already did for
-  `plain-async` puts; a value sealed under a key erased meanwhile is
-  refused, not written. Naming a commit hashes its fields in place and
+  `plain-async` puts. Naming a commit hashes its fields in place and
   copies the fixed-size ones as arrays; every name is the same as
-  before. On a laptop, 50 clients sending 64 `SET`s at a time were
-  served about 4% faster, with about 11% less time of the thread that
-  writes for each. `docs/decisions.md`, under the serving threads (#68).
+  before. On a 4-processor x86 CI runner, 50 clients sending 64 `SET`s
+  at a time were served 9.2% faster (429,000 to 469,000 a second, every
+  round); clients that wait for each reply lost 0.2 to 3.9%. A `SET`
+  whose value was sealed under a key erased meanwhile is sent again for
+  the store to seal, so clients see no new error. `docs/decisions.md`,
+  under the serving threads (#68).
 - **The same write sent twice counts once.** The MCP `commit` tool takes
   an optional `once`, and `SET` takes `ONCE id`: a name the writer
   chooses per write, such as a UUID. Sent again by the same writer, after

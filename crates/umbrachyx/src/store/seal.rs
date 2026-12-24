@@ -178,9 +178,16 @@ impl Sealer {
         };
         let subject = subject(key);
         match self.ciphers.get(subject) {
+            // An erasure lets go of the subject's cipher before its key
+            // file is written: one kept here is of the key it has now.
             Some((current, _)) => *current == print,
             // Not sealed for here since the ciphers were last let go.
-            None => self.fingerprint_of(subject) == Some(print),
+            // An erasure takes the key out of the ring first, before the
+            // key file is written, which may fail and leave the key in
+            // it: a key the ring no longer holds is erased.
+            None => {
+                self.ring.read().contains_key(&print) && self.fingerprint_of(subject) == Some(print)
+            }
         }
     }
 
