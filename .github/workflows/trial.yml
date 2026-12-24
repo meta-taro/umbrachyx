@@ -1,0 +1,44 @@
+# Trial only, not for merging: opening a log of five million writes to a
+# table with history, measured against develop before it, in turn on one
+# runner.
+name: trial
+
+on:
+  push:
+    branches: ['trial/**']
+
+permissions:
+  contents: read
+
+jobs:
+  trial:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Build both
+        run: |
+          git worktree add "$RUNNER_TEMP/old" 9f4b7d7
+          cargo build --release -p umbrachyx
+          cargo build --release -p umbrachyx --manifest-path "$RUNNER_TEMP/old/Cargo.toml"
+      - name: Valkey
+        run: |
+          git clone --quiet --depth 1 --branch 9.1.3 https://github.com/valkey-io/valkey.git "$RUNNER_TEMP/valkey"
+          make -C "$RUNNER_TEMP/valkey" -j"$(nproc)" BUILD_TLS=no >/dev/null
+          echo "$RUNNER_TEMP/valkey/src" >> "$GITHUB_PATH"
+      - name: Trial
+        run: |
+          [ -x /usr/bin/time ] || sudo apt-get install -y time
+          mkdir -p out
+          lscpu | head -20 > out/machine.txt
+          git rev-parse HEAD > out/commits.txt
+          git -C "$RUNNER_TEMP/old" rev-parse HEAD >> out/commits.txt
+          bash bench/trial-open.sh "$RUNNER_TEMP/old/target/release/umbrachyx" \
+            "$GITHUB_WORKSPACE/target/release/umbrachyx" 5 | tee out/open.csv
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: trial
+          path: out
