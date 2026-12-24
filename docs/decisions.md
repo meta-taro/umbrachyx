@@ -1101,7 +1101,10 @@ checker to hold the shared secret that mints tokens.
   where it took 36.3–44.4, and peaked at 3,545–3,546 MB where it peaked
   at 3,708: fewer trees are made and dropped on the way. The time on
   the clock moved with the other work, 10.8–20.1 s against 12.7–20.1,
-  and was longer in one round of four
+  and was longer in one round of four. On GitHub's Linux CI (four
+  virtual CPUs), five rounds in turn, opening the same log took 12.70–
+  13.23 s where it took 15.96–16.54 (median 12.74 against 16.08, −21%,
+  every round) and peaked at 3.66 GB where it peaked at 3.81
   ([`bench/results/2026-12-25-open/`](../bench/results/2026-12-25-open/)).
   A test opens one log with from no cells to any number waiting and
   finds every head, cell, history and commit the same. **Look again

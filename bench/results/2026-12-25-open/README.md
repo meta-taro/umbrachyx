@@ -70,3 +70,20 @@ byte at a time costs more than the allocation it saves.
 
 The time on the clock for the kept change was 10.8–20.1 s against
 12.7–20.1 s, and longer in round 1 of 4, which was the busiest.
+
+## Linux CI, run 51655247087
+
+GitHub's public CI, `ubuntu-latest` with four virtual CPUs, AMD EPYC
+9V45 (`ci-run-51655247087/machine.txt`). Old is `develop` at `9f4b7d7`,
+new is `a31239b` (built from `1478bac`, which only adds the CI job;
+`commits.txt`). `trial-open.sh` in this folder writes the log of five
+million `SET`s once and opens it with old and new in turn, five rounds,
+timed by GNU time. Output in `ci-run-51655247087/open.csv`, unedited.
+
+| | Old | New |
+|---|---|---|
+| Opening, s (median, range) | 16.08 (15.96–16.54) | 12.74 (12.70–13.23) |
+| Peak memory | 3.81 GB | 3.66 GB |
+
+New was faster in every round, by 21% at the median. The release
+machines have not measured this.

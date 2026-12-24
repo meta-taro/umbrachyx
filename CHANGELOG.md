@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **A log opens faster.** Opening let 65,536 cells wait beside the tree
+  before putting them in, which rebuilt most of the tree dozens of times
+  for a log over a million keys; up to 1,048,576 now wait, and the tree
+  made is the same. Opening a log of five million `SET`s with history
+  took 12.7 s where it took 16.1 on a 4-processor Linux CI runner
+  (−21%, every round), peaking at 3.66 GB where it peaked at 3.81.
+  `docs/decisions.md`, under "Opening a log puts its cells in once".
 - **The thread that writes does less for each `SET`.** A serving thread
   seals the value of a `SET` to a table with history itself, once the
   store has sealed for the key's subject, as it already did for
