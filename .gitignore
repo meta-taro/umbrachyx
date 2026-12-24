@@ -15,3 +15,6 @@
 
 # Rust build output
 /target/
+
+# The landing page check installs its two packages here.
+/.github/site-check/node_modules/

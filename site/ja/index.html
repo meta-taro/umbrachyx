@@ -9,10 +9,10 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
 
-    <title>Umbrachyx — すべての変更を、誰が・なぜと一緒に持つインメモリのデータベース</title>
+    <title>Umbrachyx — すべての変更を履歴として持つインメモリのデータベース</title>
     <meta
       name="description"
-      content="すべての変更が、誰が・なぜ・誰が承認したかと一緒に、メモリの速さのまま残ります。AI エージェントの書き込みは、人が差分を読んで承認するまで本番に入りません。"
+      content="すべての変更を履歴として持つインメモリのデータベースで、AI エージェントの書き込みは、人が承認するまで枝で待ちます。変更ごとに、誰が・なぜ・誰が承認したかが残ります。クライアントは Redis のプロトコルで、エージェントは MCP でつながります。"
     />
 
     <link rel="icon" type="image/png" href="../icon.png" />
@@ -24,11 +24,11 @@
     <meta property="og:url" content="https://meta-taro.github.io/umbrachyx/ja/" />
     <meta
       property="og:title"
-      content="Umbrachyx — すべての変更を、誰が・なぜと一緒に持つインメモリのデータベース"
+      content="Umbrachyx — すべての変更を履歴として持つインメモリのデータベース"
     />
     <meta
       property="og:description"
-      content="すべての変更が、誰が・なぜ・誰が承認したかと一緒に、メモリの速さのまま残ります。AI エージェントの書き込みは、人が差分を読んで承認するまで本番に入りません。"
+      content="すべての変更を履歴として持つインメモリのデータベースで、AI エージェントの書き込みは、人が承認するまで枝で待ちます。変更ごとに、誰が・なぜ・誰が承認したかが残ります。クライアントは Redis のプロトコルで、エージェントは MCP でつながります。"
     />
     <meta property="og:image" content="https://meta-taro.github.io/umbrachyx/ja/og.png" />
     <meta
@@ -38,11 +38,11 @@
     <meta name="twitter:card" content="summary_large_image" />
     <meta
       name="twitter:title"
-      content="Umbrachyx — すべての変更を、誰が・なぜと一緒に持つインメモリのデータベース"
+      content="Umbrachyx — すべての変更を履歴として持つインメモリのデータベース"
     />
     <meta
       name="twitter:description"
-      content="すべての変更が、誰が・なぜ・誰が承認したかと一緒に、メモリの速さのまま残ります。AI エージェントの書き込みは、人が差分を読んで承認するまで本番に入りません。"
+      content="すべての変更を履歴として持つインメモリのデータベースで、AI エージェントの書き込みは、人が承認するまで枝で待ちます。変更ごとに、誰が・なぜ・誰が承認したかが残ります。クライアントは Redis のプロトコルで、エージェントは MCP でつながります。"
     />
     <meta name="twitter:image" content="https://meta-taro.github.io/umbrachyx/ja/og.png" />
 
@@ -59,6 +59,121 @@
       title="llms.txt"
     />
     <meta name="robots" content="index,follow,max-image-preview:large" />
+    <link rel="sitemap" type="application/xml" href="../sitemap.xml" />
+    <!--
+      Google Analytics 4, page views only. It loads only on the published
+      site, so a copy opened from a clone or in CI sends nothing.
+    -->
+    <script>
+      if (location.hostname === "meta-taro.github.io") {
+        window.dataLayer = window.dataLayer || [];
+        window.gtag = function () {
+          window.dataLayer.push(arguments);
+        };
+        window.gtag("js", new Date());
+        window.gtag("config", "G-NQTG8SG4W4");
+        var ga = document.createElement("script");
+        ga.async = true;
+        ga.src = "https://www.googletagmanager.com/gtag/js?id=G-NQTG8SG4W4";
+        document.head.appendChild(ga);
+      }
+    </script>
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebSite",
+        "name": "Umbrachyx",
+        "url": "https://meta-taro.github.io/umbrachyx/ja/",
+        "inLanguage": "ja",
+        "description": "すべての変更を履歴として持つインメモリのデータベースで、AI エージェントの書き込みは、人が承認するまで枝で待ちます。"
+      }
+    </script>
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": "Umbrachyx",
+        "url": "https://meta-taro.github.io/umbrachyx/ja/",
+        "description": "すべての変更を履歴として持つインメモリのデータベースで、AI エージェントの書き込みは、人が承認するまで枝で待ちます。",
+        "inLanguage": "ja",
+        "applicationCategory": "DeveloperApplication",
+        "operatingSystem": "Linux, macOS, Windows",
+        "license": "https://opensource.org/licenses/MIT",
+        "image": "https://meta-taro.github.io/umbrachyx/ja/og.png",
+        "sameAs": [
+          "https://github.com/meta-taro/umbrachyx"
+        ],
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        }
+      }
+    </script>
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "FAQPage",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "Valkey や Redis の代わりになりますか。",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "いまのクライアントはそのままつながります（Redis のプロトコルのうち、クライアントが使う分を話します）。ただし、速い Valkey ではありません。「誰が・なぜ変え、誰が認めたか」を聞きたいときに選んでください。"
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "全部に履歴を持たせないといけませんか。",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "いいえ。セッション・キャッシュ・カウンターのように過去が要らないものは、テーブルごとに「いまの値だけ持つ」と宣言できます。その書き込みは確認を通らず、取り消せません。"
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "エージェントはどうつなぎますか。",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "MCP（umbrachyx mcp）か Redis のプロトコルで、人が発行したトークンを持ってつなぎます。トークンは、枝 1 本・キーの範囲・目的・期限を決めたものです。"
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "履歴はどのくらいメモリを使いますか。",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "上書き 1 回あたり約 620 バイトで、全部メモリに持ちます。古い履歴を消す仕組みはまだありません。キーの数ではなく、書き込みの回数で見積もってください。"
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "データを完全に消せますか。",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "消せます。値は対象（たとえば顧客）ごとの鍵で暗号化してあり、鍵を壊すと二度と読めなくなります。履歴の形は残ります。"
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "本番で使えますか。",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "版 0.3.0 は、書き込みを 1 台で受けます。動かしたままバックアップを取ることと、読み取り専用の台に読みを答えさせることができますが、どちらもまだ試用です。試して、測ってください。なくなると困るデータの、ただ 1 つの置き場所にはしないでください。"
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "版が上がったら、データはどうなりますか。",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "後の版は、この版が書いたログを開けます。鍵のファイルと UMBRA.* コマンドは、まだ変わることがあります。"
+            }
+          }
+        ]
+      }
+    </script>
   </head>
   <body>
     <div class="stars far" aria-hidden="true"></div>
@@ -244,7 +359,7 @@
                 <th>1 秒あたり</th>
                 <th class="n">Umbrachyx</th>
                 <th class="n">Valkey</th>
-                <th></th>
+                <th><span class="sr-only">Valkey との比べ</span></th>
               </tr>
             </thead>
             <tbody>
@@ -612,7 +727,7 @@
           で立てます。ログはボリュームに置かれます。イメージは amd64 と arm64 用です。版ごとの中身は
           <a href="https://github.com/meta-taro/umbrachyx/releases">リリースのページ</a>にあります。
         </p>
-        <pre>
+        <pre tabindex="0" role="region" aria-label="サーバーを立てるコマンド">
 $ docker run -d --name umbrachyx -p 127.0.0.1:6380:6380 -v umbrachyx-data:/data ghcr.io/meta-taro/umbrachyx
 $ valkey-cli -p 6380 set player/42/gems 100
 OK
@@ -721,6 +836,12 @@ $ valkey-cli -p 6380 umbra.history app player/42/gems
         <a href="https://github.com/meta-taro/umbrachyx">meta-taro/umbrachyx</a> · 名前は
         umbra（影）と
         tachyon（光より速いとされる粒子）から。いまの値が光で、履歴は、光が届く前からそこにある影です。
+        <p id="analytics-notice" class="notice">
+          このページは、閲覧数を Google アナリティクスで数えており、Cookie を使います。止めるには、ブラウザで
+          Cookie を拒否するか、<a href="https://tools.google.com/dlpage/gaoptout?hl=ja"
+            >Google のオプトアウト アドオン</a
+          >を入れてください。データベースの Umbrachyx 自体は、利用状況を集めず、どこへも送りません。
+        </p>
       </footer>
     </div>
   </body>

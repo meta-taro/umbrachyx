@@ -1,0 +1,5 @@
+# Nothing here may run an install script, and nothing published in the last
+# day is taken: a release that turns out to be malicious is usually pulled
+# within hours.
+onlyBuiltDependencies: []
+minimumReleaseAge: 1440

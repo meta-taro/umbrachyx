@@ -51,6 +51,11 @@ jobs:
           done
           exit "$missing"
 
+      # The tags search engines and link previews read, the sitemap, and
+      # the structured data; CI runs the same check, with the browser ones.
+      - name: Check the head, sitemap and structured data
+        run: python3 .github/scripts/check-site.py
+
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v4
         with:

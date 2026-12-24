@@ -342,3 +342,32 @@ main:focus {
 :not(pre) > code {
   overflow-wrap: anywhere;
 }
+/* A command block that scrolls sideways can be reached with the Tab key and
+   scrolled with the arrow keys; it shows the same ring when it has focus. */
+pre:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+/* Words for screen readers only, such as the heading of a column whose
+   meaning the eye takes from its cells. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+/* Holds such words inside the box that scrolls, so they cannot widen the
+   page on a narrow screen. */
+.table-scroll {
+  position: relative;
+}
+/* The note on analytics, under the footer's line. */
+footer .notice {
+  margin: 12px 0 0;
+  font-size: 13px;
+}

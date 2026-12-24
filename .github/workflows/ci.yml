@@ -236,6 +236,33 @@ jobs:
             bench-*.csv
             bench-*.txt
 
+  site:
+    # The landing page: its head, sitemap and structured data, then the
+    # page itself in Chrome (axe, keyboard, narrow screens, reduced motion).
+    # A page that fails these still deploys, so they are checked here,
+    # before it reaches the branch that publishes it.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Head, sitemap and structured data
+        run: python3 .github/scripts/check-site.py
+
+      # pnpm comes from corepack, which ships with Node; the version is the
+      # one package.json names. Chrome is the one already on the runner.
+      - name: Install the browser check
+        working-directory: .github/site-check
+        run: |
+          corepack enable
+          pnpm install --frozen-lockfile
+
+      - name: Accessibility in a browser
+        working-directory: .github/site-check
+        run: pnpm check
+
   image:
     # The container image is built and tried on every change, on both
     # processor families it is published for, each on a runner of its own
