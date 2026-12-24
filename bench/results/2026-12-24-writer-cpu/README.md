@@ -80,4 +80,26 @@ made before the fixes of the review (a `SET` refused for a key erased
 meanwhile is sent again, and the check also asks the ring), which add
 an allocation on the serving thread for each `SET` sent sealed.
 
+## Linux CI, run 51528606729, after the review
+
+The same command on the same kind of runner, which this time had an
+AMD EPYC 9V45 (`ci-run-51528606729/machine.txt`). Old is `develop` at
+`b59fe2e`, new is `bee42a6`, the fixes of the review included (built
+from `253e39e`, which only adds the CI job). Output in
+`ci-run-51528606729/ab.csv`, unedited.
+
+| Row | Old → new (medians) | Change | Rounds new was better |
+|---|---|---|---|
+| `SET`, 50 clients sending 64 at a time | 280,820 → 314,021 a second | +11.8% | 5 of 5 |
+| `SET`, 8 clients | 31,918 → 33,322 | +4.4% | 4 of 5 |
+| `SET`, 64 clients | 68,989 → 69,493 | +0.7% | 4 of 5 |
+| `GET` from one client while 50 write | 18,808 → 18,884 | +0.4% | 2 of 5 |
+| `SET`, 256 clients | 72,124 → 72,020 | −0.1% | 2 of 5 |
+
+The row the change is for gained in every round again; the allocation
+the fixes add for each `SET` sent sealed did not show. This runner's
+disk was slower than the first one's (old alone 280,820 against
+429,369 sent 64 at a time), so the two runs' rates are not compared
+with each other, only old with new within each.
+
 The release machines have not measured this.

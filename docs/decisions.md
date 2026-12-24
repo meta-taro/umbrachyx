@@ -1525,7 +1525,10 @@ checker to hold the shared secret that mints tokens.
     from 429,369 to 468,713 a second (+9.2%, every round); clients that
     wait for each answer lost 3.9% from 8, 0.2% from 64 and 2.0% from
     256 (better in 2, 3 and 1 rounds of 5), and a `GET` beside 50
-    writers gained 2.1%. On a laptop the thread that writes took about
+    writers gained 2.1%. With the resend and the ring's check in, a
+    second run on another runner went from 280,820 to 314,021 (+11.8%,
+    every round), clients that wait moving between −0.1% and +4.4%
+    (`bench/results/2026-12-24-writer-cpu/`). On a laptop the thread that writes took about
     11% less time for each `SET` sent 64 at a time. Not taken: handing each commit written back to the
     thread that sent it, to be freed there, changed nothing beyond the
     noise; what the thread that writes allocated was then freed

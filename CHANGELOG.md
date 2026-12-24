@@ -9,7 +9,9 @@
   copies the fixed-size ones as arrays; every name is the same as
   before. On a 4-processor x86 CI runner, 50 clients sending 64 `SET`s
   at a time were served 9.2% faster (429,000 to 469,000 a second, every
-  round); clients that wait for each reply lost 0.2 to 3.9%. A `SET`
+  round) and, with the fixes of the review, 11.8% faster on a second
+  runner (281,000 to 314,000); clients that wait for each reply moved
+  between −3.9% and +4.4%. A `SET`
   whose value was sealed under a key erased meanwhile is sent again for
   the store to seal, so clients see no new error. `docs/decisions.md`,
   under the serving threads (#68).
