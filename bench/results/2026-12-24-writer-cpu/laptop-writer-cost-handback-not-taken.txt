@@ -1,0 +1,12 @@
+no-handback,sealed=true senders=4 in_flight=800 writer_ns=1271 wall_ns=1271
+handback,sealed=true senders=4 in_flight=800 writer_ns=1274 wall_ns=1274
+handback,sealed=true senders=4 in_flight=800 writer_ns=1246 wall_ns=1247
+no-handback,sealed=true senders=4 in_flight=800 writer_ns=1282 wall_ns=1282
+no-handback,sealed=true senders=4 in_flight=800 writer_ns=1298 wall_ns=1298
+handback,sealed=true senders=4 in_flight=800 writer_ns=1264 wall_ns=1265
+handback,sealed=true senders=4 in_flight=800 writer_ns=1281 wall_ns=1282
+no-handback,sealed=true senders=4 in_flight=800 writer_ns=1303 wall_ns=1303
+no-handback,sealed=true senders=4 in_flight=800 writer_ns=1290 wall_ns=1290
+handback,sealed=true senders=4 in_flight=800 writer_ns=1292 wall_ns=1293
+handback,sealed=true senders=4 in_flight=800 writer_ns=1256 wall_ns=1256
+no-handback,sealed=true senders=4 in_flight=800 writer_ns=1280 wall_ns=1281

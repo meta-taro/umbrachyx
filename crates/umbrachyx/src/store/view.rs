@@ -70,6 +70,15 @@ impl View {
         }
     }
 
+    /// `value` sealed for `key` as the store would seal it, made on this
+    /// thread: for a commit, whose values the one thread that writes
+    /// would otherwise seal for every writer. `None` if values are not
+    /// encrypted, or the key's subject has no key the store has sealed
+    /// with yet: the store seals those itself.
+    pub fn sealed_early(&self, key: &[u8], value: &[u8]) -> Option<Vec<u8>> {
+        super::seal::seal_apart(self.ring.as_ref()?, key, value)
+    }
+
     fn plain_engine_of(&self, key: &[u8]) -> Option<Engine> {
         if self.plain_tables.is_empty() {
             return None;

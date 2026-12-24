@@ -1505,6 +1505,27 @@ checker to hold the shared secret that mints tokens.
     written and for a hand-off, and split the clients into smaller
     groups with more syncs
     ([`bench/results/2026-12-22-apply-beside-sync/`](../bench/results/2026-12-22-apply-beside-sync/)).
+  - **A serving thread seals the values of the commits it sends**
+    (measured, taken). Sent 64 at a time, the thread that writes is the
+    one that waits for no other, so what it does for each `SET` caps the
+    rate once the disk is fast. Sealing was part of it; a serving thread
+    now seals as it does for `plain-async` puts, once the store has
+    sealed for the subject, and only the store makes keys. Cells cannot
+    move with it: a cell begins with its commit's name, which needs the
+    commit before it on the branch. The thread that writes checks that
+    each such value is sealed under the key its subject has now, and
+    refuses the commit, writing nothing, if that key was erased since
+    the value was sealed: written as it was, it would be answered as made
+    and read as erased. Naming a commit was also made cheaper with the
+    same bytes hashed (the hasher for a large commit is boxed instead of
+    moved with every name, and fixed-size fields are copied as arrays).
+    On one laptop, old and new in turn: the thread that writes took
+    about 11% less time for each `SET` sent 64 at a time, and the rate
+    rose about 4%. Not taken: handing each commit written back to the
+    thread that sent it, to be freed there, changed nothing beyond the
+    noise; what the thread that writes allocated was then freed
+    elsewhere instead
+    ([`bench/results/2026-12-24-writer-cpu/`](../bench/results/2026-12-24-writer-cpu/)).
   - **It replaced a thread per connection**, which was the simplest
     design and added no dependency, and which was woken for every request
     and put back to sleep after it. In a two-processor Linux virtual

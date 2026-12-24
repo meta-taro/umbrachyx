@@ -103,6 +103,14 @@ impl Group {
     }
 }
 
+/// Adds a commit whose values are sealed to what the group writes.
+fn take_commit(request: CommitRequest, time: u64, group: &mut Group) -> Outcome {
+    group.is_early = false;
+    group.note(Some(&request.branch), &request.edits);
+    group.push(new_commit(request, time, None));
+    Outcome::Commit
+}
+
 impl<S: Storage, C: Clock> Store<S, C> {
     /// As [`Store::commit`], made only if a key holds on `branch` what
     /// the writer expects. Refused with [`StoreError::NotEqual`] and
@@ -148,7 +156,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
             return Ok(outcome);
         }
         let refusal = match &request {
-            Request::Commit(request) => self
+            Request::Commit(request) | Request::SealedCommit(request) => self
                 .require_branch(&request.branch)
                 .and_then(|()| self.refuse_plain(&request.edits)),
             Request::Put(edits) | Request::SealedPut(edits) => self.refuse_not_plain(edits),
@@ -168,11 +176,12 @@ impl<S: Storage, C: Clock> Store<S, C> {
             }
             Request::Commit(mut request) => {
                 request.edits = self.seal(request.edits)?;
-                group.is_early = false;
-                group.note(Some(&request.branch), &request.edits);
-                group.push(new_commit(request, time, None));
-                Ok(Outcome::Commit)
+                Ok(take_commit(request, time, group))
             }
+            Request::SealedCommit(request) => match self.require_sealed_now(&request.edits) {
+                Ok(()) => Ok(take_commit(request, time, group)),
+                Err(refusal) => Ok(Outcome::Refused(refusal)),
+            },
             Request::Put(edits) => {
                 group.is_early &= self.may_answer_early(&edits);
                 let edits = self.seal(edits)?;
@@ -186,6 +195,26 @@ impl<S: Storage, C: Clock> Store<S, C> {
                 group.puts.extend(edits);
                 Ok(Outcome::Put)
             }
+        }
+    }
+
+    /// Refuses values sealed by the thread that sent them under a key
+    /// their subject no longer has: it was erased after they were
+    /// sealed. Written as they are, they would be answered as made and
+    /// read as erased; sealed again, they would need the values in the
+    /// clear, which the request no longer carries.
+    fn require_sealed_now(&self, edits: &[Edit]) -> Result<(), StoreError> {
+        let Some(sealer) = &self.sealer else {
+            return Err(StoreError::NoKeys);
+        };
+        let stale = edits.iter().find(|edit| {
+            edit.value
+                .as_deref()
+                .is_some_and(|sealed| !sealer.is_sealed_now(&edit.key, sealed))
+        });
+        match stale {
+            Some(edit) => Err(StoreError::SealedBeforeErasure(edit.key.clone())),
+            None => Ok(()),
         }
     }
 

@@ -434,9 +434,9 @@ impl Server {
     /// keeps no history. Tables are declared while no server holds the
     /// log, so the view this reads cannot be behind on them.
     fn set(&self, key: &[u8], value: &[u8], once: Option<String>, session: &Session) -> Step {
-        let edit = Edit {
+        let edit = |value: Vec<u8>| Edit {
             key: key.to_vec(),
-            value: Some(value.to_vec()),
+            value: Some(value),
         };
         let view = self.reader.view();
         if let Some(once) = once {
@@ -445,23 +445,27 @@ impl Server {
             }
             let request = CommitRequest {
                 branch: self.branch.to_string(),
-                edits: vec![edit],
+                edits: vec![edit(value.to_vec())],
                 provenance: session.provenance("SET"),
                 once: Some(once),
             };
             return Step::Sent(self.writer.send_request(request, None));
         }
         if let Some(held) = view.held_early(key, value) {
-            return Step::Early(Edit {
-                key: edit.key,
-                value: Some(held),
-            });
+            return Step::Early(edit(held));
         }
         if view.is_plain(key) {
-            return Step::Put(self.writer.put(vec![edit]));
+            return Step::Put(self.writer.put(vec![edit(value.to_vec())]));
         }
         let provenance = session.provenance("SET");
-        Step::Sent(self.writer.send(&self.branch, vec![edit], provenance))
+        // Sealed here when this thread can, so that the one thread that
+        // writes, which every SET waits for, need not.
+        if let Some(sealed) = view.sealed_early(key, value) {
+            let edits = vec![edit(sealed)];
+            return Step::Sent(self.writer.send_sealed(&self.branch, edits, provenance));
+        }
+        let edits = vec![edit(value.to_vec())];
+        Step::Sent(self.writer.send(&self.branch, edits, provenance))
     }
 }
 

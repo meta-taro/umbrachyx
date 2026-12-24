@@ -170,6 +170,20 @@ impl Sealer {
         Ok(seal_with(cipher, print, key, value))
     }
 
+    /// Whether `sealed` is sealed under the key `key`'s subject has now.
+    /// A subject that has none, or another, had its key erased since.
+    pub(crate) fn is_sealed_now(&self, key: &[u8], sealed: &[u8]) -> bool {
+        let Some(print) = key_fingerprint(sealed) else {
+            return false;
+        };
+        let subject = subject(key);
+        match self.ciphers.get(subject) {
+            Some((current, _)) => *current == print,
+            // Not sealed for here since the ciphers were last let go.
+            None => self.fingerprint_of(subject) == Some(print),
+        }
+    }
+
     /// Sets up the cipher of the subject's key, making the key first if
     /// it has none. Kept until the subject is erased.
     fn set_up_cipher(&mut self, subject: &[u8]) -> Result<(), KeyError> {

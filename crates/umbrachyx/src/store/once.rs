@@ -103,7 +103,7 @@ fn asked(branch: &str, why: &str, edits: &[Edit]) -> Asked {
 /// The commit a request asks for, under any precondition.
 fn commit_of(request: &Request) -> Option<&CommitRequest> {
     match request {
-        Request::Commit(request) => Some(request),
+        Request::Commit(request) | Request::SealedCommit(request) => Some(request),
         Request::If(_, request) => commit_of(request),
         Request::Put(_) | Request::SealedPut(_) => None,
     }

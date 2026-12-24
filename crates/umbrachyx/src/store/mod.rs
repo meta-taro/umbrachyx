@@ -179,6 +179,9 @@ pub(crate) enum Request {
     /// Puts whose values are as the store holds them already: sealed by
     /// the thread that read them ([`View::held_early`]).
     SealedPut(Vec<Edit>),
+    /// A commit whose values are as the store holds them already: sealed
+    /// by the thread that read them ([`View::sealed_early`]).
+    SealedCommit(CommitRequest),
     /// The request, only if a key holds what the writer expects: on the
     /// branch of a commit, or in a table without history for puts.
     If(Expected, Box<Request>),
@@ -187,7 +190,7 @@ pub(crate) enum Request {
 impl Request {
     pub(crate) fn edits(&self) -> &[Edit] {
         match self {
-            Self::Commit(request) => &request.edits,
+            Self::Commit(request) | Self::SealedCommit(request) => &request.edits,
             Self::Put(edits) | Self::SealedPut(edits) => edits,
             Self::If(_, request) => request.edits(),
         }
@@ -196,7 +199,7 @@ impl Request {
     /// The branch a commit writes; puts write none.
     fn branch(&self) -> Option<&str> {
         match self {
-            Self::Commit(request) => Some(&request.branch),
+            Self::Commit(request) | Self::SealedCommit(request) => Some(&request.branch),
             Self::Put(_) | Self::SealedPut(_) => None,
             Self::If(_, request) => request.branch(),
         }
@@ -426,6 +429,10 @@ pub enum StoreError {
     /// A `once` must be 1 to [`MAX_ONCE_LEN`] visible ASCII characters;
     /// this says what is wrong with the one given.
     BadOnce(&'static str),
+    /// A value of this key was sealed, before it was sent, under a key
+    /// its subject's erasure destroyed meanwhile. Nothing was written;
+    /// sent again, it is sealed under the subject's key as it is now.
+    SealedBeforeErasure(Vec<u8>),
 }
 
 /// Why a branch has no change waiting at a head.
@@ -512,6 +519,12 @@ impl fmt::Display for StoreError {
                  new backup"
             ),
             Self::NotSealed => write!(f, "the log holds values written without encryption"),
+            Self::SealedBeforeErasure(key) => write!(
+                f,
+                "the subject of {:?} was erased while the write was on its way; nothing was \
+                 written, and it can be sent again",
+                String::from_utf8_lossy(key)
+            ),
             Self::NoHistory => write!(
                 f,
                 "this store keeps current values only and nothing of the past"
@@ -817,13 +830,15 @@ impl<S: Storage, C: Clock> Store<S, C> {
         // Anything else in the group, and its keys are durable first.
         let holds_keys = may_answer_early
             && requests.iter().all(|request| match request {
-                Request::Commit(_) | Request::If(..) => false,
+                Request::Commit(_) | Request::SealedCommit(_) | Request::If(..) => false,
                 Request::Put(edits) | Request::SealedPut(edits) => self.may_answer_early(edits),
             });
         if let Some(sealer) = &mut self.sealer {
             let written = requests
                 .iter()
-                .filter(|request| !matches!(request, Request::SealedPut(_)))
+                .filter(|request| {
+                    !matches!(request, Request::SealedPut(_) | Request::SealedCommit(_))
+                })
                 .flat_map(Request::edits)
                 .filter(|edit| edit.value.is_some())
                 .map(|edit| edit.key.as_slice());
