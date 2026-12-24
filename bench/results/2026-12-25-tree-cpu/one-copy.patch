@@ -1,0 +1,40 @@
+diff --git a/crates/umbrachyx/src/tree/node.rs b/crates/umbrachyx/src/tree/node.rs
+index a3582d6..802a23c 100644
+--- a/crates/umbrachyx/src/tree/node.rs
++++ b/crates/umbrachyx/src/tree/node.rs
+@@ -92,8 +92,12 @@ impl Leaf {
+     }
+ 
+     pub fn value(&self, at: usize) -> &[u8] {
+-        let start = at.checked_sub(1).map_or(0, |before| self.ends[before]);
+-        &self.values[start..self.ends[at]]
++        &self.values[self.start(at)..self.ends[at]]
++    }
++
++    /// Where the value at `at` starts in `values`.
++    fn start(&self, at: usize) -> usize {
++        at.checked_sub(1).map_or(0, |before| self.ends[before])
+     }
+ 
+     /// The entry at `at`, if the leaf has that many.
+@@ -124,6 +128,20 @@ impl Leaf {
+     /// A leaf with the same keys, shared with this one, and the values at
+     /// the places in `changed` replaced. `changed` is sorted by place.
+     pub fn with_values(&self, changed: &[(usize, &[u8])]) -> Self {
++        let is_same_size = changed
++            .iter()
++            .all(|(at, value)| self.ends[*at] - self.start(*at) == value.len());
++        if is_same_size {
++            let mut values = self.values.clone();
++            for (at, value) in changed {
++                values[self.start(*at)..self.ends[*at]].copy_from_slice(value);
++            }
++            return Self {
++                keys: Arc::clone(&self.keys),
++                values,
++                ends: self.ends.clone(),
++            };
++        }
+         let mut values = Vec::with_capacity(self.values.len());
+         let mut ends = Vec::with_capacity(self.len());
+         let mut changed = changed.iter().peekable();

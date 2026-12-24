@@ -1,0 +1,270 @@
+diff --git a/crates/umbrachyx/src/tree/node.rs b/crates/umbrachyx/src/tree/node.rs
+index a3582d6..1d74a93 100644
+--- a/crates/umbrachyx/src/tree/node.rs
++++ b/crates/umbrachyx/src/tree/node.rs
+@@ -55,25 +55,35 @@ impl Child {
+ }
+ 
+ /// A leaf's entries: its keys, shared by every version of the leaf that
+-/// has the same keys, and its values in one buffer of its own.
++/// has the same keys, and its values in runs of [`VALUES_TOGETHER`], each
++/// run in a buffer of its own, shared by every version of the leaf that
++/// has the same values there.
+ ///
+ /// Most writes change one value of a leaf and none of its keys. The new
+-/// leaf then takes the old one's keys with one reference and copies the
+-/// values as bytes. While a leaf held a counted pointer for each key and
+-/// each value, such a write counted every one of them up to make the new
+-/// leaf and down again when the old one went: about 130 counts for one
+-/// changed value, each on memory that had not been touched for a while.
+-/// On the machine releases are measured on, that was half of what the
+-/// thread that writes did (`docs/decisions.md`, "The tree").
++/// leaf then takes the old one's keys with one reference, copies the run
++/// the value is in as bytes, and takes the other runs with one reference
++/// each. While a leaf held a counted pointer for each key and each value,
++/// such a write counted every one of them up to make the new leaf and
++/// down again when the old one went: about 130 counts for one changed
++/// value, each on memory that had not been touched for a while. On the
++/// machine releases are measured on, that was half of what the thread
++/// that writes did (`docs/decisions.md`, "The tree"). While all the
++/// values were in one buffer, copying all of it for one value was most
++/// of what the thread that puts cells into the trees did.
+ #[derive(Debug)]
+ pub(super) struct Leaf {
+     keys: Arc<Keys>,
+-    /// Every value, one after another.
+-    values: Box<[u8]>,
+-    /// Where each value ends in `values`.
++    /// The values, [`VALUES_TOGETHER`] to a run, one after another in it.
++    runs: Box<[Arc<[u8]>]>,
++    /// Where each value ends in its run.
+     ends: Box<[usize]>,
+ }
+ 
++/// How many values of a leaf are kept in one buffer. A leaf has about
++/// [`TARGET_FANOUT`] values, so a value changed copies about a quarter
++/// of them, and the other runs are counted up and down once each.
++const VALUES_TOGETHER: usize = 8;
++
+ /// A leaf's keys, with the index lookups search them by, built the first
+ /// time one reaches the leaf.
+ #[derive(Debug)]
+@@ -92,8 +102,16 @@ impl Leaf {
+     }
+ 
+     pub fn value(&self, at: usize) -> &[u8] {
+-        let start = at.checked_sub(1).map_or(0, |before| self.ends[before]);
+-        &self.values[start..self.ends[at]]
++        &self.runs[at / VALUES_TOGETHER][self.start(at)..self.ends[at]]
++    }
++
++    /// Where the value at `at` starts in its run.
++    fn start(&self, at: usize) -> usize {
++        if at % VALUES_TOGETHER == 0 {
++            0
++        } else {
++            self.ends[at - 1]
++        }
+     }
+ 
+     /// The entry at `at`, if the leaf has that many.
+@@ -123,22 +141,93 @@ impl Leaf {
+ 
+     /// A leaf with the same keys, shared with this one, and the values at
+     /// the places in `changed` replaced. `changed` is sorted by place.
++    ///
++    /// A new value nearly always takes as many bytes as the one it
++    /// replaces: every cell starts with the name of its commit, and a
++    /// client sets values of one size. Then every value stays where it
++    /// was: the runs with a changed value are copied and the new values
++    /// written over the old, and the others are shared. Values of other
++    /// sizes have every run made again.
+     pub fn with_values(&self, changed: &[(usize, &[u8])]) -> Self {
+-        let mut values = Vec::with_capacity(self.values.len());
+-        let mut ends = Vec::with_capacity(self.len());
++        let is_same_size = changed
++            .iter()
++            .all(|(at, value)| self.ends[*at] - self.start(*at) == value.len());
++        if !is_same_size {
++            return self.with_values_placed_again(changed);
++        }
++        let mut runs = Vec::with_capacity(self.runs.len());
++        let mut changed = changed.iter().peekable();
++        for (number, run) in self.runs.iter().enumerate() {
++            let past = (number + 1) * VALUES_TOGETHER;
++            if changed.peek().is_none_or(|(at, _)| *at >= past) {
++                runs.push(Arc::clone(run));
++                continue;
++            }
++            let mut copy: Arc<[u8]> = Arc::from(&run[..]);
++            let bytes = Arc::get_mut(&mut copy).expect("a copy just made is not shared");
++            while let Some((at, value)) = changed.next_if(|(at, _)| *at < past) {
++                bytes[self.start(*at)..self.ends[*at]].copy_from_slice(value);
++            }
++            runs.push(copy);
++        }
++        Self {
++            keys: Arc::clone(&self.keys),
++            runs: runs.into(),
++            ends: self.ends.clone(),
++        }
++    }
++
++    /// As [`Leaf::with_values`], with every value copied and placed again.
++    fn with_values_placed_again(&self, changed: &[(usize, &[u8])]) -> Self {
++        let mut values = RunsBuilder::default();
+         let mut changed = changed.iter().peekable();
+         for at in 0..self.len() {
+             match changed.next_if(|(place, _)| *place == at) {
+-                Some((_, value)) => values.extend_from_slice(value),
+-                None => values.extend_from_slice(self.value(at)),
++                Some((_, value)) => values.push(value),
++                None => values.push(self.value(at)),
+             }
+-            ends.push(values.len());
+         }
++        let (runs, ends) = values.finish();
+         Self {
+             keys: Arc::clone(&self.keys),
+-            values: values.into(),
+-            ends: ends.into(),
++            runs,
++            ends,
++        }
++    }
++}
++
++/// Gathers values into runs of [`VALUES_TOGETHER`].
++#[derive(Default)]
++struct RunsBuilder {
++    runs: Vec<Arc<[u8]>>,
++    /// The run being gathered.
++    run: Vec<u8>,
++    ends: Vec<usize>,
++}
++
++impl RunsBuilder {
++    fn push(&mut self, value: &[u8]) {
++        if !self.ends.is_empty() && self.ends.len() % VALUES_TOGETHER == 0 {
++            self.close_run();
++        }
++        self.run.extend_from_slice(value);
++        self.ends.push(self.run.len());
++    }
++
++    fn close_run(&mut self) {
++        self.runs.push(Arc::from(&self.run[..]));
++        self.run.clear();
++    }
++
++    /// The runs and where each value ends in its run, leaving the
++    /// builder empty but for the room of the run it gathered in.
++    fn finish(&mut self) -> (Box<[Arc<[u8]>]>, Box<[usize]>) {
++        if !self.ends.is_empty() {
++            self.close_run();
+         }
++        let runs = std::mem::take(&mut self.runs);
++        let ends = std::mem::take(&mut self.ends);
++        (runs.into(), ends.into())
+     }
+ }
+ 
+@@ -146,37 +235,40 @@ impl Leaf {
+ #[derive(Default)]
+ struct LeafBuilder {
+     keys: Vec<Bytes>,
+-    values: Vec<u8>,
+-    ends: Vec<usize>,
++    values: RunsBuilder,
+ }
+ 
+ impl LeafBuilder {
+     /// A builder with room for `entries` entries whose values take
+     /// `bytes` bytes, so that a leaf of them is not grown into.
+     fn with_room(entries: usize, bytes: usize) -> Self {
++        let run = bytes.div_ceil(entries.max(1)) * VALUES_TOGETHER;
+         Self {
+             keys: Vec::with_capacity(entries),
+-            values: Vec::with_capacity(bytes),
+-            ends: Vec::with_capacity(entries),
++            values: RunsBuilder {
++                runs: Vec::with_capacity(entries.div_ceil(VALUES_TOGETHER)),
++                run: Vec::with_capacity(run.min(bytes)),
++                ends: Vec::with_capacity(entries),
++            },
+         }
+     }
+ 
+     fn push(&mut self, key: Bytes, value: &[u8]) {
+         self.keys.push(key);
+-        self.values.extend_from_slice(value);
+-        self.ends.push(self.values.len());
++        self.values.push(value);
+     }
+ 
+     /// The leaf of what was pushed, leaving the builder empty.
+     fn finish(&mut self) -> Arc<Node> {
+-        let built = std::mem::take(self);
++        let keys = std::mem::take(&mut self.keys);
++        let (runs, ends) = self.values.finish();
+         Node::of_leaf(Leaf {
+             keys: Arc::new(Keys {
+-                keys: built.keys.into(),
++                keys: keys.into(),
+                 index: OnceLock::new(),
+             }),
+-            values: built.values.into(),
+-            ends: built.ends.into(),
++            runs,
++            ends,
+         })
+     }
+ }
+@@ -497,6 +589,47 @@ mod tests {
+         }
+     }
+ 
++    /// New values of the size of the old ones are written over them in
++    /// copies of their runs, the other runs shared; any other size has
++    /// every value copied and placed again. Either way the leaf is the
++    /// one made from its entries afresh, and the old leaf is as it was.
++    #[test]
++    fn a_leaf_with_new_values_is_the_leaf_made_from_them() {
++        let entries: Vec<Entry> = (0..20_u8)
++            .map(|i| (vec![b'k', i].into(), vec![i; 3].into()))
++            .collect();
++        let Node::Leaf { leaf, .. } = &*Node::leaf(entries.clone()) else {
++            unreachable!("a leaf")
++        };
++        let cases: Vec<Vec<(usize, &[u8])>> = vec![
++            vec![(0, b"abc"), (7, b"def"), (19, b"ghi")],
++            vec![(8, b"abc"), (9, b"def"), (16, b"ghi")],
++            vec![(0, b"")],
++            vec![(3, b"abc"), (4, b"longer value"), (19, b"x")],
++            vec![],
++        ];
++        for changed in cases {
++            let made = leaf.with_values(&changed);
++
++            let mut expected = entries.clone();
++            for (at, value) in &changed {
++                expected[*at].1 = value.to_vec().into();
++            }
++            let fresh = Node::leaf(expected.clone());
++            let got: Vec<Entry> = made
++                .entries()
++                .map(|(key, value)| (key.clone(), value.into()))
++                .collect();
++            assert_eq!(got, expected, "changed {changed:?}");
++            assert_eq!(Node::of_leaf(made).hash(), fresh.hash());
++            let old: Vec<Entry> = leaf
++                .entries()
++                .map(|(key, value)| (key.clone(), value.into()))
++                .collect();
++            assert_eq!(old, entries);
++        }
++    }
++
+     #[test]
+     fn an_empty_index_puts_every_key_first() {
+         let index = KeyIndex::new(std::iter::empty::<&[u8]>());

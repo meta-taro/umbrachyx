@@ -1,0 +1,126 @@
+diff --git a/crates/umbrachyx/src/tree/mod.rs b/crates/umbrachyx/src/tree/mod.rs
+index 005e806..ab65920 100644
+--- a/crates/umbrachyx/src/tree/mod.rs
++++ b/crates/umbrachyx/src/tree/mod.rs
+@@ -14,7 +14,7 @@ use std::sync::Arc;
+ mod diff;
+ mod node;
+ 
+-use node::{Child, Entry, Node, cut_gathered, cut_leaves, split_internal, split_leaf};
++use node::{Child, Entry, Node, cut_leaves, cut_marked, ends_leaf, split_internal, split_leaf};
+ 
+ /// Keys and values are shared, not copied, between versions.
+ pub type Bytes = Arc<[u8]>;
+@@ -263,7 +263,7 @@ fn insert_into<'a>(
+                 return (vec![Node::of_leaf(leaf.with_values(&places))], 0);
+             }
+             let (merged, added) = merge_sorted(leaf, batch, before);
+-            (cut_gathered(merged), added)
++            (cut_marked(merged), added)
+         }
+         Node::Internal { children, .. } => {
+             let mut new_children = Vec::with_capacity(children.len() + 1);
+@@ -315,13 +315,21 @@ fn insert_into<'a>(
+ /// were not in the leaf.
+ /// When `before` is given, what each key of the batch held in the leaf
+ /// is pushed to it.
++///
++/// Each entry comes with whether it ends a leaf. Of the leaf's keys only
++/// the last can: the leaf was cut after the first key that did. So only
++/// that key and the batch's are hashed to tell, not every key of the
++/// leaf again, which was most of what a new key cost the leaf it landed
++/// in.
+ fn merge_sorted<'a: 'b, 'b>(
+     old: &'a node::Leaf,
+     new: &'b [Entry],
+     mut before: Option<&mut Vec<Option<&'a [u8]>>>,
+-) -> (Vec<(Bytes, &'b [u8])>, usize) {
++) -> (Vec<(Bytes, &'b [u8], bool)>, usize) {
+     let mut merged = Vec::with_capacity(old.len() + new.len());
+-    let mut old = old.entries().peekable();
++    let old_last = old.len().checked_sub(1);
++    let old_last_ends = old.keys().last().is_some_and(|key| ends_leaf(key));
++    let mut old = old.entries().enumerate().peekable();
+     let mut new = new.iter().peekable();
+     let mut added = 0;
+     loop {
+@@ -329,13 +337,13 @@ fn merge_sorted<'a: 'b, 'b>(
+             (None, None) => break,
+             (Some(_), None) => Ordering::Less,
+             (None, Some(_)) => Ordering::Greater,
+-            (Some((key, _)), Some((other, _))) => key.cmp(&other),
++            (Some((_, (key, _))), Some((other, _))) => key.cmp(&other),
+         };
+         let mut held = None;
+         if order != Ordering::Greater {
+-            let (key, value) = old.next().expect("peeked");
++            let (at, (key, value)) = old.next().expect("peeked");
+             if order == Ordering::Less {
+-                merged.push((key.clone(), value));
++                merged.push((key.clone(), value, Some(at) == old_last && old_last_ends));
+             } else {
+                 held = Some(value);
+             }
+@@ -345,7 +353,7 @@ fn merge_sorted<'a: 'b, 'b>(
+                 before.push(held);
+             }
+             let (key, value) = new.next().expect("peeked");
+-            merged.push((key.clone(), &**value));
++            merged.push((key.clone(), &**value, ends_leaf(key)));
+             added += usize::from(order == Ordering::Greater);
+         }
+     }
+diff --git a/crates/umbrachyx/src/tree/node.rs b/crates/umbrachyx/src/tree/node.rs
+index a3582d6..2220503 100644
+--- a/crates/umbrachyx/src/tree/node.rs
++++ b/crates/umbrachyx/src/tree/node.rs
+@@ -285,18 +285,37 @@ pub(super) fn cut_leaves<'a>(entries: impl Iterator<Item = (Bytes, &'a [u8])>) -
+     cut_into_leaves(entries, LeafBuilder::default())
+ }
+ 
+-/// As [`cut_leaves`], for entries gathered already. Those of a leaf with
+-/// a key or two more nearly always make one leaf again, which is given
+-/// the room it needs at once instead of growing into it. More entries
+-/// than any leaf holds are cut into many, and no leaf is given the room
+-/// of all of them.
+-pub(super) fn cut_gathered(entries: Vec<(Bytes, &[u8])>) -> Vec<Arc<Node>> {
+-    if entries.len() > ROOM_AT_ONCE {
+-        return cut_leaves(entries.into_iter());
+-    }
+-    let bytes = entries.iter().map(|(_, value)| value.len()).sum();
+-    let builder = LeafBuilder::with_room(entries.len(), bytes);
+-    cut_into_leaves(entries.into_iter(), builder)
++/// Whether `key` ends the leaf it is in.
++pub(super) fn ends_leaf(key: &[u8]) -> bool {
++    ends_node(key, 0)
++}
++
++/// As [`cut_leaves`], for entries gathered already, each with whether it
++/// ends a leaf, as [`ends_leaf`] answers: whoever gathered them knows it
++/// for most of them without hashing the key. Those of a leaf with a key
++/// or two more nearly always make one leaf again, which is given the
++/// room it needs at once instead of growing into it. More entries than
++/// any leaf holds are cut into many, and no leaf is given the room of
++/// all of them.
++pub(super) fn cut_marked(entries: Vec<(Bytes, &[u8], bool)>) -> Vec<Arc<Node>> {
++    let mut builder = if entries.len() > ROOM_AT_ONCE {
++        LeafBuilder::default()
++    } else {
++        let bytes = entries.iter().map(|(_, value, _)| value.len()).sum();
++        LeafBuilder::with_room(entries.len(), bytes)
++    };
++    let mut leaves = Vec::new();
++    for (key, value, is_end) in entries {
++        debug_assert_eq!(is_end, ends_leaf(&key), "marked as the key hashes");
++        builder.push(key, value);
++        if is_end {
++            leaves.push(builder.finish());
++        }
++    }
++    if !builder.keys.is_empty() {
++        leaves.push(builder.finish());
++    }
++    leaves
+ }
+ 
+ fn cut_into_leaves<'a>(
