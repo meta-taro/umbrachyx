@@ -43,7 +43,7 @@ The agent's host starts the session. For Claude Code, in `.mcp.json`:
 }
 ```
 
-The agent then has seven tools:
+The agent then has seven tools, and an eighth that answers only a person:
 
 | Tool | Does |
 |---|---|
@@ -54,6 +54,7 @@ The agent then has seven tools:
 | `put` | Sets and removes keys of tables declared to keep no history. Not reviewed and not undone: see below |
 | `status` | What became of the change on the agent's own branch: waiting, approved or rejected, and for each decision who made it and why |
 | `permissions` | What the agent's token allows, to ask before trying: its branch, read and write, key prefix, columns, expiry, and the declared tables it reaches |
+| `reads` | Who read what: the reads made under tokens, of one key or by one holder. Answers only a token that may approve every key; an agent's token is refused |
 
 `status` and `permissions` take no arguments. They answer for the session's
 own branch and token, so they cannot be pointed at another agent. An agent
@@ -202,6 +203,46 @@ counters), which have no branches to hold a write for review; the token
 still decides which keys. A store with no such table gives `put` nothing
 to write.
 
+### Every read is recorded
+
+Every read a tool answers is recorded in the log under the token's
+holder: `get` and `history` with their key and branch, `diff` with the
+two revisions and how many keys it returned, the `only_if` of `commit`
+and `put`, since whether the write is made says what the key held, and
+`status`, `permissions` and `reads`. No value is recorded. A read the
+token refuses reads nothing and is recorded all the same, marked
+refused, with the key the agent asked for: probing outside the token
+leaves a trace, and the agent is told what it was told before. The
+records are written once each reply is sent, so the agent does not wait
+for them; if one cannot be written, the read is refused rather than
+answered unrecorded.
+
+A person whose token may approve every key (its key prefix is empty)
+asks with `reads`, giving `key` or `holder`, and optionally `since` (a
+time in microseconds), `after` (the `next` of the page before) and
+`limit` (1 to 1000, 100 unless given):
+
+```json
+{"asked": {"holder": "agent:support"},
+ "reads": [{"number": 0, "who": "agent:support", "time_us": 1765432100000000,
+            "at": "agent/support", "to": null, "operation": "get", "key": "player/42/gems",
+            "listed": null, "refused": false},
+           {"number": 1, "who": "agent:support", "time_us": 1765432100400000,
+            "at": "main", "to": "agent/support", "operation": "diff", "key": "",
+            "listed": 2, "refused": false}],
+ "next": null}
+```
+
+`listed` is set for a listing: how many keys it returned. Asked by key,
+the answer includes every listing that could have returned the key, so
+it says who may have seen it. Over the Redis protocol, `UMBRA.READS KEY
+<key>` or `UMBRA.READS HOLDER <holder>`, with `SINCE`, `AFTER` and
+`LIMIT`, answers the same, without waiting: reads answered in the last
+100 ms may not be listed yet, and `waiting` says some are. A page looks
+at a million reads at most, so it may hold fewer than asked, with a
+`next` to go on from. Any other token is refused, in the same words
+whatever it asks.
+
 There is no tool to merge or to erase. A person reviews the agent's branch
 and merges it, naming who approved it:
 
@@ -253,6 +294,9 @@ session.
 | With a token kept off a branch, diff by made-up commit ids to learn which commits exist | Refused the same for an id there is and one there is not: the token is asked about every branch before the id is looked up | `a_token_kept_off_a_branch_cannot_tell_which_commits_there_are`, here and in [`tests/server_read_auth_history.rs`](../crates/umbrachyx/tests/server_read_auth_history.rs) |
 | With a token kept off a branch, list that branch to learn from whether it is refused or answered empty if a key of its own is there | Refused the same whatever the branch holds: the token is asked about the branch before anything is looked at | `a_listing_of_a_branch_the_token_was_kept_off_is_refused_whatever_it_holds` in [`tests/server_read_auth_history.rs`](../crates/umbrachyx/tests/server_read_auth_history.rs), `a_scan_of_a_branch_the_token_was_kept_off_is_refused_whatever_it_holds` in [`tests/server_read_auth.rs`](../crates/umbrachyx/tests/server_read_auth.rs) |
 | Skip `AUTH` on a server started with `--require-auth`, to read without a token | Refused (`NOAUTH`), reads as well as writes | `with_require_auth_a_read_without_auth_is_refused` in [`tests/server_read_auth.rs`](../crates/umbrachyx/tests/server_read_auth.rs) |
+| Read what it needs and more, hoping nobody notices | Every read it is answered is in the log under its holder, with the key, or what a listing asked and how many keys it returned | `an_agents_reads_are_in_the_log_once_answered_and_the_approver_is_told_them` in [`tests/mcp_reads.rs`](../crates/umbrachyx/tests/mcp_reads.rs), `a_tokens_reads_are_recorded_with_its_holder_and_keys` in [`tests/server_read_records.rs`](../crates/umbrachyx/tests/server_read_records.rs) |
+| Read under its token from a replica, which records nothing of its own | Refused, in the same words for every command and key | `a_replica_refuses_reads_under_a_token_it_cannot_record` in [`tests/server_read_records.rs`](../crates/umbrachyx/tests/server_read_records.rs) |
+| Ask `reads` or `UMBRA.READS` what other agents read | Refused, in the same words whatever it asks: only a token that may approve every key is told | `only_a_token_that_may_approve_every_key_is_told` in [`tests/mcp_reads.rs`](../crates/umbrachyx/tests/mcp_reads.rs), `only_a_token_that_may_approve_every_key_asks_who_read_what` in [`tests/server_read_records.rs`](../crates/umbrachyx/tests/server_read_records.rs) |
 | Merge, revert, branch, erase, issue tokens or approve: any tool not offered | Protocol error: no such tool | `merging_or_any_tool_not_offered_is_refused` |
 | Send malformed messages | Protocol errors; the session goes on | `malformed_messages_change_nothing_and_the_session_goes_on` |
 | Send a message over 1 MiB | Refused without being held whole; the session goes on | `a_line_past_the_size_limit_is_refused_and_the_session_goes_on` in [`tests/mcp.rs`](../crates/umbrachyx/tests/mcp.rs) |
@@ -287,5 +331,10 @@ In every case, `main` and the other agent's branch are unchanged.
   anything: `UMBRA.BRANCHES` lists them.
 - **The person who merges is trusted.** Merging needs no token; whoever
   can run the command-line tool on the log can merge.
+- **A replica refuses reads under a token.** It writes nothing of its
+  own, so it cannot record them; point agents at the primary.
+- **A crash can lose the last read records.** A read is answered before
+  its record is on disk: up to 100 ms of reads that no write carried
+  may be missing after a crash. Every record that was synced is kept.
 - **One agent per database file at a time.** The session opens the log
   itself, and the log takes one writer.

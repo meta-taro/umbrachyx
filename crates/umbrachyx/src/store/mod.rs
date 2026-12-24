@@ -51,10 +51,12 @@ mod group;
 mod head;
 mod id;
 mod inspect;
+mod kept;
 mod latest;
 mod merge;
 mod once;
 mod plain;
+mod reads;
 mod replica;
 mod replicas;
 mod seal;
@@ -75,8 +77,10 @@ use tables::{Refusal, Tables};
 pub use approvals::{Approved, PendingChange};
 pub use committer::{Committer, HeldEarly, Pending, PendingPut, Reader, Writer};
 pub use inspect::{Inspect, Review, Walk};
+pub use kept::{KeptReads, MAX_READS_IN_MEMORY, ReadRecord, Walked};
 pub use merge::{Conflict, Merged, Reverted, ValueChange};
 pub use once::{MAX_ONCE_LEN, check as check_once};
+pub use reads::{MAX_PENDING_READS_LEN, MAX_READ_LEN, READS_SYNC_WITHIN};
 pub use view::View;
 
 /// How many cells wait beside a tree while a log is replayed: the store
@@ -435,6 +439,17 @@ pub enum StoreError {
     /// its subject's erasure destroyed meanwhile. Nothing was written;
     /// sent again, it is sealed under the subject's key as it is now.
     SealedBeforeErasure(Vec<u8>),
+    /// A read made under a token could not be recorded, so it was not
+    /// answered: the log takes no more records, or holds as many reads
+    /// ahead of it as it may.
+    ReadNotRecorded,
+    /// A read made under a token, on a store that follows another: it
+    /// writes nothing of its own, so it cannot record the read, and does
+    /// not answer it.
+    ReadOnReplica,
+    /// A read whose record would be longer than
+    /// [`MAX_READ_LEN`](reads::MAX_READ_LEN) bytes: refused unanswered.
+    ReadTooLarge,
 }
 
 /// Why a branch has no change waiting at a head.
@@ -569,6 +584,20 @@ impl fmt::Display for StoreError {
             }
             Self::OnceReused => write!(f, "`once` was already used for a different write"),
             Self::BadOnce(why) => write!(f, "`once` {why}; nothing was written"),
+            Self::ReadTooLarge => write!(
+                f,
+                "the read was not answered: its record would be more than {} bytes",
+                reads::MAX_READ_LEN
+            ),
+            Self::ReadOnReplica => write!(
+                f,
+                "this server follows another and cannot record reads made under a token; \
+                 read from the server it follows"
+            ),
+            Self::ReadNotRecorded => write!(
+                f,
+                "the read was not answered: its record could not be written to the log"
+            ),
         }
     }
 }
@@ -625,6 +654,10 @@ pub struct Store<S: Storage, C: Clock> {
     /// Each writer's `once`s and the commits they name, found again in
     /// the log when it is opened.
     onces: once::Onces,
+    /// Reads answered under a token whose records the log does not hold
+    /// yet, and the ones it holds.
+    pending_reads: crate::log::ReadBatch,
+    kept_reads: kept::KeptReads,
 }
 
 impl<S: Storage, C: Clock> Store<S, C> {
@@ -715,6 +748,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
         // A record at a time: all of a log's records decoded at once
         // take several times the log's bytes, for as long as it is read.
         let (log, records) = Log::open_lazily(storage)?;
+        let kept_reads = kept::KeptReads::new(log.reader());
         let ring = sealer.as_ref().map(Sealer::ring);
         // What the log's values are sealed under and the key file lacks,
         // and what its erasures destroyed, gathered as the records go by.
@@ -739,6 +773,8 @@ impl<S: Storage, C: Clock> Store<S, C> {
             current_only,
             cells_wait: CELLS_WAIT_TO_OPEN,
             onces: once::Onces::default(),
+            pending_reads: crate::log::ReadBatch::default(),
+            kept_reads,
         };
         let mut replayed = Vec::new();
         for record in records {
@@ -750,6 +786,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
             if let Some(ring) = &ring {
                 lacked.extend(keys_lacked(std::slice::from_ref(&record), ring)?.into_keys());
             }
+            store.keep_reads_of(&record, number);
             let ids = store
                 .apply(&record)
                 .map_err(|e| StoreError::Inconsistent(e.to_string()))?;
@@ -1071,6 +1108,8 @@ impl<S: Storage, C: Clock> Store<S, C> {
         if self.unsynced.len + len > MAX_PAYLOAD_LEN {
             self.sync_puts()?;
         }
+        // What the record comes to with them.
+        let len = len + self.unsynced.len;
         // Already applied when they were answered.
         let held = self.take_held();
         let applied_before = held.len();
@@ -1083,13 +1122,29 @@ impl<S: Storage, C: Clock> Store<S, C> {
             (0, false) => Record::Puts(puts),
             (_, false) => Record::Batch { commits, puts },
         };
-        if let Err(error) = self.log.append(&record) {
-            // The puts it carried were answered, and are now nowhere
-            // but in memory.
-            self.unsynced.is_lost |= applied_before > 0;
-            return Err(error.into());
-        }
-        match &record {
+        // The reads answered before it go in its frame.
+        let carried = match self.with_pending_reads(record, len) {
+            Ok(record) => match self.log.append(&record) {
+                Ok(()) => Ok(record),
+                Err(error) => Err((error.into(), Some(record_for_reads(&record)))),
+            },
+            Err(error) => Err((error, None)),
+        };
+        let record = match carried {
+            Ok(record) => record,
+            Err((error, reads)) => {
+                // The puts it carried were answered, and are now nowhere
+                // but in memory; its reads are held again.
+                self.unsynced.is_lost |= applied_before > 0;
+                if let Some(reads) = reads {
+                    self.put_back_reads(reads);
+                }
+                return Err(error);
+            }
+        };
+        self.keep_reads_written(&record);
+        let record = record.without_reads().expect("a write is not reads alone");
+        match record {
             Record::Puts(puts) => {
                 self.apply_puts(&puts[applied_before..]);
                 Ok(Vec::new())
@@ -1099,7 +1154,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
                 self.apply_puts(&puts[applied_before..]);
                 ids
             }
-            _ => self.apply(&record),
+            _ => self.apply(record),
         }
     }
 
@@ -1546,6 +1601,11 @@ impl<S: Storage, C: Clock> Store<S, C> {
                 self.apply_puts(puts);
                 ids
             }
+            // Kept by whoever applies the record, who knows its number.
+            Record::Reads(_) => Ok(Vec::new()),
+            Record::WithReads {
+                record: written, ..
+            } => self.apply(written),
             Record::Table(table) => {
                 self.tables
                     .declare(&table.name, table.engine)
@@ -2022,16 +2082,20 @@ fn keys_lacked(
             _ => None,
         })
         .collect();
-    let commits = records.iter().flat_map(|record| match record {
+    // Reads hold key names and no value.
+    let written = || records.iter().filter_map(Record::without_reads);
+    let commits = written().flat_map(|record| match record {
         Record::Branch(_)
         | Record::Erase(_)
         | Record::Table(_)
         | Record::Reject(_)
-        | Record::Puts(_) => &[][..],
+        | Record::Puts(_)
+        | Record::Reads(_)
+        | Record::WithReads { .. } => &[][..],
         Record::Commit(commit) => std::slice::from_ref(commit),
         Record::Group(commits) | Record::Batch { commits, .. } => commits.as_slice(),
     });
-    let puts = records.iter().flat_map(|record| match record {
+    let puts = written().flat_map(|record| match record {
         Record::Puts(puts) | Record::Batch { puts, .. } => puts.as_slice(),
         _ => &[][..],
     });
@@ -2047,6 +2111,11 @@ fn keys_lacked(
         }
     }
     Ok(missing)
+}
+
+/// The reads a record carries, to hold again if the log refused it.
+fn record_for_reads(record: &Record) -> crate::log::ReadBatch {
+    record.reads().cloned().unwrap_or_default()
 }
 
 #[cfg(test)]

@@ -16,7 +16,10 @@
 //! A connection that sent `AUTH` reads what its token may read: every
 //! read asks the token, key by key, as the MCP session does. Without
 //! `AUTH` a connection reads everything and its writes are taken, unless
-//! the server requires authentication, which refuses both. Nothing on a
+//! the server requires authentication, which refuses both. Every read a
+//! token is answered is recorded in the log under its holder, and
+//! `UMBRA.READS` tells a token that may approve every key who read what
+//! (see `reads`). Nothing on a
 //! connection is encrypted, so a server should listen only on this
 //! machine, or where the network itself decides who reaches the port.
 //!
@@ -51,12 +54,15 @@ use std::time::Duration;
 use biscuit_auth::PublicKey;
 
 use crate::log::Edit;
-use crate::store::{CommitRequest, MAIN_BRANCH, Pending, PendingPut, Reader, StoreError, Writer};
+use crate::store::{
+    CommitRequest, KeptReads, MAIN_BRANCH, Pending, PendingPut, Reader, StoreError, Writer,
+};
 
 mod backups;
 mod event;
 mod history;
 mod keys;
+mod reads;
 mod replication;
 #[cfg(test)]
 mod resend_tests;
@@ -67,6 +73,8 @@ mod set;
 mod tls;
 
 pub use history::MAX_PAGE;
+
+use crate::reads_report::ReadOf;
 use resp::{Command, Reply};
 use session::Session;
 pub use session::UNAUTHENTICATED;
@@ -95,6 +103,8 @@ pub enum ServerError {
     /// Clients may not write to main.
     Main,
     UnknownBranch(String),
+    /// The store had stopped before the server was made.
+    Stopped,
 }
 
 impl fmt::Display for ServerError {
@@ -102,6 +112,7 @@ impl fmt::Display for ServerError {
         match self {
             Self::Main => write!(f, "clients write to a branch, never to {MAIN_BRANCH}"),
             Self::UnknownBranch(name) => write!(f, "no branch named {name}"),
+            Self::Stopped => write!(f, "the store has stopped"),
         }
     }
 }
@@ -145,6 +156,9 @@ pub struct Server {
     backing_up: Option<backups::Shared>,
     /// Which replicas ask, once the server serves and feeds any.
     asking: Option<replication::SharedAsking>,
+    /// The reads the log holds, for `UMBRA.READS`, asked without the
+    /// store.
+    reads: KeptReads,
 }
 
 impl Server {
@@ -158,6 +172,9 @@ impl Server {
         // Asked once: a store is opened to keep its history or not, and
         // stays so.
         let keeps_history = writer.ask(|store| store.keeps_history()).unwrap_or(true);
+        let reads = writer
+            .ask(|store| store.reads())
+            .map_err(|_| ServerError::Stopped)?;
         Ok(Self {
             branch: Arc::from(branch),
             writer,
@@ -177,6 +194,7 @@ impl Server {
             following: None,
             backing_up: None,
             asking: None,
+            reads,
         })
     }
 
@@ -299,6 +317,10 @@ impl Server {
         assert!(!loops.is_empty(), "no serving thread could start");
         let wakers = loops.iter().map(event::Handle::waker).collect();
         let queued = Arc::clone(&self.queued);
+        // Reads a group left waiting in the store, on any thread, are the
+        // writing thread's to sync in time.
+        let told = Arc::clone(&self.queued);
+        self.writer.when_reads_wait(move || told.tell());
         event::spawn_writer(self.writer.clone(), queued, wakers, self.sync_every)
             .expect("the thread that writes commits starts");
         let mut next = 0;
@@ -333,12 +355,22 @@ impl Server {
     fn execute(&self, command: &Command, session: &mut Session) -> Option<Step> {
         let (name, args) = command.split_first()?;
         let name = String::from_utf8_lossy(name).to_ascii_uppercase();
+        let recorder = reads::Recorder {
+            writer: &self.writer,
+            queued: &self.queued,
+            reads: &self.reads,
+        };
         Some(Step::Reply(match (name.as_str(), args) {
             ("PING", []) => Reply::Simple("PONG"),
             ("PING", [message]) => Reply::Bulk(Some(message.clone())),
             ("GET", [key]) => match session.may_read(&self.branch, key, self.require_auth) {
-                Ok(()) => Reply::Bulk(self.reader.view().get_once(&self.branch, key)),
-                Err(refused) => refused,
+                Ok(()) => {
+                    let value = Reply::Bulk(self.reader.view().get_once(&self.branch, key));
+                    recorder.answered(session, ReadOf::key("GET", &self.branch, key), value)
+                }
+                Err(refusal) => {
+                    recorder.refused_for(session, ReadOf::key("GET", &self.branch, key), refusal)
+                }
             },
             ("AUTH", args) => session.authenticate(self.public_key, args),
             ("SET", [key, value, options @ ..]) => {
@@ -352,10 +384,22 @@ impl Server {
                 let asked = session
                     .may_write(&self.branch, key, self.require_auth)
                     .and_then(|()| match reads {
-                        true => session.may_read(&self.branch, key, self.require_auth),
+                        true => session
+                            .may_read(&self.branch, key, self.require_auth)
+                            .map_err(|refusal| {
+                                let what = ReadOf::key("SET", &self.branch, key);
+                                recorder.refused_for(session, what, refusal)
+                            }),
                         false => Ok(()),
                     })
-                    .and_then(|()| set::SetOptions::parse(options));
+                    .and_then(|()| set::SetOptions::parse(options))
+                    .and_then(|options| match reads {
+                        // What it is answered says what the key held.
+                        true => recorder
+                            .note_for(session, ReadOf::key("SET", &self.branch, key))
+                            .map(|()| options),
+                        false => Ok(options),
+                    });
                 match asked {
                     Ok(set::SetOptions {
                         condition: None,
@@ -377,7 +421,7 @@ impl Server {
             _ => {
                 let require_auth = self.require_auth;
                 if let Some(reply) = review::answer(
-                    &self.writer,
+                    &recorder,
                     session,
                     self.public_key,
                     require_auth,
@@ -387,14 +431,10 @@ impl Server {
                     return Some(Step::Reply(reply));
                 }
                 let view = self.reader.view();
-                if let Some(reply) =
-                    keys::answer(&view, &self.branch, session, require_auth, &name, args)
-                {
-                    return Some(Step::Reply(reply));
-                }
-                if let Some(reply) = history::answer(
-                    &self.writer,
+                if let Some(reply) = keys::answer(
+                    &view,
                     &self.branch,
+                    &recorder,
                     session,
                     require_auth,
                     &name,
@@ -402,12 +442,24 @@ impl Server {
                 ) {
                     return Some(Step::Reply(reply));
                 }
+                if let Some(reply) = reads::answer(&recorder, session, require_auth, &name, args) {
+                    return Some(Step::Reply(reply));
+                }
+                if let Some(reply) =
+                    history::answer(&recorder, &self.branch, session, require_auth, &name, args)
+                {
+                    return Some(Step::Reply(reply));
+                }
                 // How the backup and the replicas are doing counts every
                 // record of the store.
-                if matches!(name.as_str(), backups::BACKUP | replication::REPLICATION)
-                    && let Err(refused) = session.may_ask_how_the_server_does(require_auth)
-                {
-                    return Some(Step::Reply(refused));
+                if matches!(name.as_str(), backups::BACKUP | replication::REPLICATION) {
+                    let what = ReadOf::key(&name, "", b"");
+                    if let Err(refusal) = session.may_ask_how_the_server_does(require_auth) {
+                        return Some(Step::Reply(recorder.refused_for(session, what, refusal)));
+                    }
+                    if let Err(refusal) = recorder.note_for(session, what) {
+                        return Some(Step::Reply(refusal));
+                    }
                 }
                 if let Some(reply) =
                     backups::reply(&self.writer, self.backing_up.as_ref(), &name, args)

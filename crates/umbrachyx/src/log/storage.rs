@@ -7,6 +7,7 @@
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub trait Storage {
@@ -53,6 +54,13 @@ pub trait Storage {
         let _ = bytes;
         Err(io::ErrorKind::Unsupported.into())
     }
+    /// Something that reads the log's file and its base beside this
+    /// storage, without it: for reads kept on disk, asked about while the
+    /// store writes. `None` for a storage that cannot be read so, whose
+    /// store then keeps every read in memory.
+    fn reader(&self) -> Option<Arc<dyn LogReader>> {
+        None
+    }
     /// What a new log is named by: sixteen bytes no other log has, and the
     /// time in microseconds since the Unix epoch. Asked once, when a log
     /// is made. They come from here, with the bytes, because they are
@@ -85,7 +93,10 @@ pub trait Storage {
 /// [`Storage::truncate`], as the log does.
 #[derive(Debug)]
 pub struct FileStorage {
-    file: File,
+    /// The locked handle, shared with the log's reader: on Windows the
+    /// lock keeps every other handle from reading the file, so the reader
+    /// reads through this one, taking turns with the writer.
+    file: Arc<Mutex<File>>,
     /// Where the next append goes.
     len: u64,
     /// How far the file is zeroed ahead, a multiple of `reserve`; with no
@@ -135,7 +146,7 @@ impl FileStorage {
         sync_parent_dir(path)?;
         let len = file.metadata()?.len();
         Ok(Self {
-            file,
+            file: Arc::new(Mutex::new(file)),
             len,
             reserved: len,
             reserve,
@@ -151,6 +162,13 @@ impl FileStorage {
         self.path.with_file_name(name)
     }
 
+    /// The handle, for one step of reading or writing. A panic while it
+    /// was held left no step half done that the next one relies on: each
+    /// seeks for itself.
+    fn file(&self) -> MutexGuard<'_, File> {
+        self.file.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn base_path(&self, records: u64) -> PathBuf {
         self.beside(&format!(".base-{records}"))
     }
@@ -158,11 +176,12 @@ impl FileStorage {
     /// Zeroes the file from `from` up to `to`.
     fn zero(&mut self, from: u64, to: u64) -> io::Result<()> {
         let zeros = vec![0; ZERO_CHUNK];
-        self.file.seek(SeekFrom::Start(from))?;
+        let mut file = self.file();
+        file.seek(SeekFrom::Start(from))?;
         let mut left = to.saturating_sub(from);
         while left > 0 {
             let chunk = usize::try_from(left).unwrap_or(ZERO_CHUNK).min(ZERO_CHUNK);
-            self.file.write_all(&zeros[..chunk])?;
+            file.write_all(&zeros[..chunk])?;
             left -= chunk as u64;
         }
         Ok(())
@@ -177,7 +196,7 @@ impl FileStorage {
         }
         let reserved = end.next_multiple_of(self.reserve);
         self.zero(self.reserved, reserved)?;
-        self.file.sync_all()?;
+        self.file().sync_all()?;
         self.reserved = reserved;
         Ok(())
     }
@@ -185,8 +204,10 @@ impl FileStorage {
     /// The end of the last byte that is not zero from `from` on, or `from`.
     fn end_of_written(&mut self, from: u64) -> io::Result<u64> {
         let mut tail = Vec::new();
-        self.file.seek(SeekFrom::Start(from))?;
-        self.file.read_to_end(&mut tail)?;
+        let mut file = self.file();
+        file.seek(SeekFrom::Start(from))?;
+        file.read_to_end(&mut tail)?;
+        drop(file);
         let written = tail
             .iter()
             .rposition(|&byte| byte != 0)
@@ -231,7 +252,66 @@ fn write_then_rename(path: &Path, to: &Path, bytes: &[u8]) -> io::Result<()> {
     sync_parent_dir(to)
 }
 
+/// Reads a log's file and its bases through handles of its own, opened
+/// for each read: what was written and synced stays where it is, as the
+/// log only appends.
+pub trait LogReader: Send + Sync {
+    /// The `len` bytes of the log's file from `offset` on.
+    fn read_at(&self, offset: u64, len: usize) -> io::Result<Vec<u8>>;
+    /// The base for the first `records` records, if there is one.
+    fn read_base(&self, records: u64) -> io::Result<Option<Vec<u8>>>;
+}
+
+/// A [`LogReader`] for a log kept in a file.
+struct FileReader {
+    path: PathBuf,
+    bases: PathBuf,
+    /// The writer's locked handle. Read through on Windows only, where no
+    /// other handle may read a locked file; elsewhere a handle of the
+    /// reader's own keeps it from waiting on the writer's syncs. Weak, so
+    /// that the lock still goes when the storage does.
+    shared: Weak<Mutex<File>>,
+}
+
+impl LogReader for FileReader {
+    fn read_at(&self, offset: u64, len: usize) -> io::Result<Vec<u8>> {
+        let mut bytes = vec![0; len];
+        if cfg!(windows) {
+            let shared = self
+                .shared
+                .upgrade()
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "the log is closed"))?;
+            let mut file = shared.lock().unwrap_or_else(PoisonError::into_inner);
+            file.seek(SeekFrom::Start(offset))?;
+            file.read_exact(&mut bytes)?;
+        } else {
+            let mut file = File::open(&self.path)?;
+            file.seek(SeekFrom::Start(offset))?;
+            file.read_exact(&mut bytes)?;
+        }
+        Ok(bytes)
+    }
+
+    fn read_base(&self, records: u64) -> io::Result<Option<Vec<u8>>> {
+        let mut name = self.bases.file_name().unwrap_or_default().to_os_string();
+        name.push(format!(".base-{records}"));
+        match std::fs::read(self.bases.with_file_name(name)) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+}
+
 impl Storage for FileStorage {
+    fn reader(&self) -> Option<Arc<dyn LogReader>> {
+        Some(Arc::new(FileReader {
+            path: self.path.clone(),
+            bases: self.path.clone(),
+            shared: Arc::downgrade(&self.file),
+        }))
+    }
+
     fn read_base(&mut self, records: u64) -> io::Result<Option<Vec<u8>>> {
         match std::fs::read(self.base_path(records)) {
             Ok(bytes) => Ok(Some(bytes)),
@@ -277,38 +357,48 @@ impl Storage for FileStorage {
     /// is let go.
     fn replace(&mut self, bytes: &[u8]) -> io::Result<()> {
         write_then_rename(&self.beside(".new"), &self.path, bytes)?;
-        let replaced = Self::open_reserving(&self.path, self.reserve)?;
+        let mut replaced = Self::open_reserving(&self.path, self.reserve)?;
+        // The reader holds `self.file`: the new handle goes into it, and
+        // the old one, now in `replaced.file`, is closed with it.
+        std::mem::swap(&mut *self.file(), &mut *replaced.file());
+        replaced.file = Arc::clone(&self.file);
         *self = replaced;
         Ok(())
     }
 
     fn read_all(&mut self) -> io::Result<Vec<u8>> {
         let mut bytes = Vec::new();
-        self.file.seek(SeekFrom::Start(0))?;
-        self.file.read_to_end(&mut bytes)?;
+        let mut file = self.file();
+        file.seek(SeekFrom::Start(0))?;
+        file.read_to_end(&mut bytes)?;
+        drop(file);
         Ok(bytes)
     }
 
     fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
         let end = self.len + bytes.len() as u64;
         self.reserve_up_to(end)?;
-        self.file.seek(SeekFrom::Start(self.len))?;
-        self.file.write_all(bytes)?;
+        let mut file = self.file();
+        file.seek(SeekFrom::Start(self.len))?;
+        file.write_all(bytes)?;
+        drop(file);
         self.len = end;
         self.reserved = self.reserved.max(end);
         Ok(())
     }
 
     fn sync(&mut self) -> io::Result<()> {
-        self.file.sync_data()
+        self.file().sync_data()
     }
 
     /// Read through this handle: the file is locked, and on Windows no
     /// other handle could read it. The next append seeks for itself.
     fn read_at(&mut self, offset: u64, len: usize) -> io::Result<Vec<u8>> {
         let mut bytes = vec![0; len];
-        self.file.seek(SeekFrom::Start(offset))?;
-        self.file.read_exact(&mut bytes)?;
+        let mut file = self.file();
+        file.seek(SeekFrom::Start(offset))?;
+        file.read_exact(&mut bytes)?;
+        drop(file);
         Ok(bytes)
     }
 
@@ -317,7 +407,7 @@ impl Storage for FileStorage {
     /// given back and taken again every time the log is opened.
     fn truncate(&mut self, len: u64) -> io::Result<()> {
         if self.reserve == 0 {
-            self.file.set_len(len)?;
+            self.file().set_len(len)?;
             self.reserved = len;
         } else {
             let written = self.end_of_written(len)?;

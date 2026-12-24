@@ -31,11 +31,13 @@
 
 use serde_json::{Value, json};
 
+use super::reads::Recorder;
 use super::resp::Reply;
 use super::session::Session;
 use crate::log::Engine;
+use crate::reads_report::ReadOf;
 use crate::report;
-use crate::store::{CommitId, Inspect, StoreError, Writer, short};
+use crate::store::{CommitId, Inspect, StoreError, short};
 
 mod scoped;
 
@@ -102,13 +104,14 @@ impl Refusal {
 /// that name. `name` is upper case; `served` is the branch this server
 /// writes to.
 pub(super) fn answer(
-    writer: &Writer,
+    recorder: &Recorder<'_>,
     served: &str,
     session: &Session,
     require_auth: bool,
     name: &str,
     args: &[Vec<u8>],
 ) -> Option<Reply> {
+    let writer = recorder.writer;
     let question = read(name, args)?;
     // Before the arguments are faulted: a connection that must
     // authenticate is told that first.
@@ -121,7 +124,19 @@ pub(super) fn answer(
         Err(error) => return Some(Reply::Error(format!("ERR {error}"))),
     };
     if let Some(token) = token {
-        return Some(scoped::answer(writer, served, &token, &question));
+        let answer = match scoped::answer(writer, served, &token, &question) {
+            Ok(answer) => answer,
+            Err(scoped::Unanswered::ByToken(refusal)) => {
+                let what = recorded(name, &question, None);
+                return Some(recorder.refused(Some(&token), what, refusal));
+            }
+            Err(scoped::Unanswered::Other(reply)) => return Some(reply),
+        };
+        let what = recorded(name, &question, Some(&answer));
+        return Some(match recorder.note(Some(&token), what) {
+            Ok(()) => Reply::Bulk(Some(answer.to_string().into_bytes())),
+            Err(refused) => refused,
+        });
     }
     let served = served.to_owned();
     Some(
@@ -164,6 +179,31 @@ fn read(name: &str, args: &[Vec<u8>]) -> Option<Result<Question, String>> {
         _ => return None,
     };
     Some(question)
+}
+
+/// What the record of a question answered says: where it read, the key
+/// or where a listing began, and for a listing how many rows it returned.
+/// Which branches and tables there are names no key, and is a listing of
+/// none.
+fn recorded<'q>(name: &'q str, question: &'q Question, answer: Option<&Value>) -> ReadOf<'q> {
+    let rows = |field: &str| {
+        answer
+            .and_then(|answer| answer[field].as_array())
+            .map_or(0, Vec::len)
+    };
+    match question {
+        Question::Branches => ReadOf::listing(name, "", b"", rows("branches")),
+        Question::Tables => ReadOf::listing(name, "", b"", rows("tables")),
+        Question::Cells { branch, after } => ReadOf::listing(
+            name,
+            branch,
+            after.as_deref().unwrap_or_default(),
+            rows("cells"),
+        ),
+        Question::History { branch, key } => ReadOf::key(name, branch, key),
+        Question::Log { branch } => ReadOf::listing(name, branch, b"", rows("commits")),
+        Question::Diff { from, to } => ReadOf::diff(name, from, to, rows("changes")),
+    }
 }
 
 /// Branch and commit names are text; keys may be any bytes.

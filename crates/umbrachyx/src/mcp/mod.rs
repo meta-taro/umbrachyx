@@ -5,12 +5,15 @@
 //! The session holds one capability token, given when it starts, and checks
 //! it on every tool call before anything is read or written. Who the agent
 //! is and the branch its writes go to come from the token, never from the
-//! agent's requests. Only `initialize`, `ping`, `tools/list` and
+//! agent's requests. Every read a tool answers is recorded in the log
+//! under the token's holder (see `reads`). Only `initialize`, `ping`,
+//! `tools/list` and
 //! `tools/call` are served.
 
 mod about;
 mod only_if;
 mod paging;
+mod reads;
 mod tools;
 
 use std::io::{self, BufRead, Read, Write};
@@ -20,6 +23,7 @@ use serde_json::{Value, json};
 
 use crate::capability::{Denied, Holder, Operation, Reads, Verified};
 use crate::log::Storage;
+use crate::reads_report::ReadOf;
 use crate::store::{Clock, Store};
 
 /// The newest protocol version spoken, and the older ones still accepted.
@@ -84,6 +88,17 @@ impl<S: Storage, C: Clock> Session<S, C> {
                 writeln!(output, "{reply}")?;
                 output.flush()?;
             }
+            self.sync_reads();
+        }
+    }
+
+    /// Writes the records of the reads answered, once the reply is out:
+    /// the agent does not wait for them, and the next request waits only
+    /// if it comes while they are being synced. A log that refuses them
+    /// takes no more records, and every read is refused from then on.
+    fn sync_reads(&mut self) {
+        if let Err(error) = self.store.sync_reads() {
+            eprintln!("umbrachyx: reads could not be recorded: {error}");
         }
     }
 
@@ -117,9 +132,12 @@ impl<S: Storage, C: Clock> Session<S, C> {
         let name = params.get("name").and_then(Value::as_str).unwrap_or("");
         let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
         let outcome = match about::call(self, name, &arguments) {
-            Some(outcome) => outcome,
-            None => tools::call(self, name, &arguments)
-                .ok_or_else(|| (INVALID_PARAMS, format!("no tool {name:?}")))?,
+            Some(outcome) => self.recorded_about(name, outcome),
+            None => match reads::call(self, name, &arguments) {
+                Some(outcome) => outcome,
+                None => tools::call(self, name, &arguments)
+                    .ok_or_else(|| (INVALID_PARAMS, format!("no tool {name:?}")))?,
+            },
         };
         // A refusal or a bad argument is the tool's result, which the agent
         // reads, not a protocol error.
@@ -131,6 +149,31 @@ impl<S: Storage, C: Clock> Session<S, C> {
             "content": [{"type": "text", "text": text}],
             "isError": is_error,
         }))
+    }
+
+    /// `outcome` of `status` or `permissions`, once it is noted as a read
+    /// of the session's own branch and how many rows it returned, or as
+    /// refused: both read what the store holds of the token's branch.
+    fn recorded_about(
+        &mut self,
+        name: &str,
+        outcome: Result<Value, String>,
+    ) -> Result<Value, String> {
+        let branch = self.holder.branch.clone();
+        match outcome {
+            Ok(value) => {
+                let rows = ["decisions", "tables"]
+                    .iter()
+                    .find_map(|field| value[*field].as_array())
+                    .map_or(0, Vec::len);
+                self.note(ReadOf::listing(name, &branch, b"", rows))?;
+                Ok(value)
+            }
+            Err(refusal) if refusal.starts_with("refused") => {
+                Err(self.denied(ReadOf::listing(name, &branch, b"", 0), refusal))
+            }
+            Err(other) => Err(other),
+        }
     }
 
     /// Asks the token whether this one key may be read or written on
@@ -153,6 +196,7 @@ fn tool_list() -> Value {
     let mut tools = tools::list();
     if let Value::Array(listed) = &mut tools {
         listed.extend(about::list());
+        listed.extend(reads::list());
     }
     tools
 }

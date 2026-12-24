@@ -53,7 +53,7 @@ use super::{
     set_reply,
 };
 use crate::log::Edit;
-use crate::store::{HeldEarly, Pending, PendingPut, Writer};
+use crate::store::{HeldEarly, Pending, PendingPut, READS_SYNC_WITHIN, Writer};
 
 /// The token of the waker that announces new connections.
 const WAKE: Token = Token(usize::MAX);
@@ -124,7 +124,7 @@ pub(super) struct Queued {
 }
 
 impl Queued {
-    fn tell(&self) {
+    pub(super) fn tell(&self) {
         *self.some.lock().unwrap_or_else(PoisonError::into_inner) = true;
         self.told.notify_one();
     }
@@ -164,10 +164,12 @@ pub(super) fn spawn_writer(
     thread::Builder::new()
         .name("resp commits".to_owned())
         .spawn(move || {
-            // When the oldest put not yet on disk must be.
+            // When the oldest put not yet on disk must be, and the
+            // oldest read whose record is not.
             let mut due: Option<Instant> = None;
+            let mut reads_due: Option<Instant> = None;
             loop {
-                queued.wait(due);
+                queued.wait(earliest(due, reads_due));
                 let wake = || {
                     for waker in &wakers {
                         waker.wake_if_out();
@@ -186,6 +188,7 @@ pub(super) fn spawn_writer(
                     wake();
                 }
                 due = sync_when_due(&writer, due, sync_every);
+                reads_due = sync_reads_when_due(&writer);
             }
         })
         .map(drop)
@@ -220,6 +223,36 @@ fn sync_when_due(writer: &Writer, due: Option<Instant>, sync_every: Duration) ->
     // Puts answered while the disk took those are held now, the oldest
     // since the sync began.
     writer.has_unsynced_puts().then(|| started + sync_every)
+}
+
+/// The sooner of two times, if there is either.
+fn earliest(first: Option<Instant>, second: Option<Instant>) -> Option<Instant> {
+    match (first, second) {
+        (Some(first), Some(second)) => Some(first.min(second)),
+        (first, second) => first.or(second),
+    }
+}
+
+/// Writes the records of reads answered under a token once the oldest
+/// of them has waited [`READS_SYNC_WITHIN`], and returns when the next
+/// must be. While writes come, each carries the reads noted before it,
+/// so the oldest waiting is never that old and nothing is synced alone:
+/// a sync of reads alone holds up every write that comes during it. A
+/// failure is said and the server goes on: the log then takes no more
+/// records, so every read under a token is refused from then on rather
+/// than answered unrecorded.
+fn sync_reads_when_due(writer: &Writer) -> Option<Instant> {
+    let due = writer.oldest_pending_read()? + READS_SYNC_WITHIN;
+    if Instant::now() < due {
+        return Some(due);
+    }
+    match writer.sync_reads() {
+        Ok(()) | Err(crate::store::StoreError::Stopped) => {}
+        Err(error) => eprintln!("umbrachyx: reads could not be recorded: {error}"),
+    }
+    writer
+        .oldest_pending_read()
+        .map(|oldest| oldest + READS_SYNC_WITHIN)
 }
 
 /// Ends the process: writes were answered that the disk refused, so

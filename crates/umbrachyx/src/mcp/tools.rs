@@ -18,6 +18,7 @@ use super::paging::{self, DiffCursor, Page};
 use super::{Session, only_if};
 use crate::capability::{self, Denied, Operation};
 use crate::log::{Edit, Storage};
+use crate::reads_report::ReadOf;
 use crate::report::{self, shown};
 use crate::store::{
     Clock, CommitRequest, MAIN_BRANCH, MAX_ONCE_LEN, Provenance, ValueChange, check_once, short,
@@ -189,22 +190,27 @@ pub(super) fn call<S: Storage, C: Clock>(
     })
 }
 
-fn get<S: Storage, C: Clock>(session: &Session<S, C>, arguments: &Value) -> Outcome {
+fn get<S: Storage, C: Clock>(session: &mut Session<S, C>, arguments: &Value) -> Outcome {
     let key = text(arguments, "key")?;
     let branch = read_branch(session, arguments)?;
-    session
-        .check(Operation::Read, &branch, key)
-        .map_err(refused)?;
+    if let Err(denied) = session.check(Operation::Read, &branch, key) {
+        let what = ReadOf::key("get", &branch, key.as_bytes());
+        return Err(session.denied(what, refused(denied)));
+    }
     let (value, erased) = session.store.current(&branch, key.as_bytes());
-    Ok(json!({"branch": branch, "key": key, "value": shown(value.as_deref()), "erased": erased}))
+    let answer =
+        json!({"branch": branch, "key": key, "value": shown(value.as_deref()), "erased": erased});
+    session.note(ReadOf::key("get", &branch, key.as_bytes()))?;
+    Ok(answer)
 }
 
-fn history<S: Storage, C: Clock>(session: &Session<S, C>, arguments: &Value) -> Outcome {
+fn history<S: Storage, C: Clock>(session: &mut Session<S, C>, arguments: &Value) -> Outcome {
     let key = text(arguments, "key")?;
     let branch = read_branch(session, arguments)?;
-    session
-        .check(Operation::Read, &branch, key)
-        .map_err(refused)?;
+    if let Err(denied) = session.check(Operation::Read, &branch, key) {
+        let what = ReadOf::key("history", &branch, key.as_bytes());
+        return Err(session.denied(what, refused(denied)));
+    }
     if let Some(table) = session.store.table_without_history_of(key.as_bytes()) {
         return Err(format!(
             "table '{}' keeps only the latest value",
@@ -234,13 +240,15 @@ fn history<S: Storage, C: Clock>(session: &Session<S, C>, arguments: &Value) -> 
         .get(taken)
         .and_then(|_| cells.get(taken.checked_sub(1)?))
         .map(|last| paging::history_cursor(&last.changed_by));
-    Ok(json!({
+    let answer = json!({
         "branch": branch,
         "key": key,
         "changes": page.into_rows(),
         "more": next.is_some(),
         "next": next,
-    }))
+    });
+    session.note(ReadOf::key("history", &branch, key.as_bytes()))?;
+    Ok(answer)
 }
 
 /// Keys the token cannot read are left out rather than refused, so a diff
@@ -263,7 +271,7 @@ fn history<S: Storage, C: Clock>(session: &Session<S, C>, arguments: &Value) -> 
 /// page after the first is asked about the same branches as the first:
 /// a side named by a branch reaches only commits of that branch's own
 /// line, and a side named by a commit's id is asked on every branch.
-fn diff<S: Storage, C: Clock>(session: &Session<S, C>, arguments: &Value) -> Outcome {
+fn diff<S: Storage, C: Clock>(session: &mut Session<S, C>, arguments: &Value) -> Outcome {
     let (from_name, to_name) = (text(arguments, "from")?, text(arguments, "to")?);
     let limit = paging::limit(arguments)?;
     let after = paging::diff_after(arguments)?;
@@ -278,7 +286,10 @@ fn diff<S: Storage, C: Clock>(session: &Session<S, C>, arguments: &Value) -> Out
             sides.push(branch);
         }
     }
-    session.reads().reaches(&sides).map_err(refused)?;
+    if let Err(denied) = session.reads().reaches(&sides) {
+        let what = ReadOf::diff("diff", from_name, to_name, 0);
+        return Err(session.denied(what, refused(denied)));
+    }
     let named_from = store.resolve(from_name).map_err(|e| e.to_string())?;
     let named_to = store.resolve(to_name).map_err(|e| e.to_string())?;
     let (from, to) = match &after {
@@ -306,14 +317,18 @@ fn diff<S: Storage, C: Clock>(session: &Session<S, C>, arguments: &Value) -> Out
             omitted.push(shown(Some(&table)));
         }
     }
-    Ok(json!({
+    let rows = page.into_rows();
+    let listed = rows.len();
+    let answer = json!({
         "from": from_name,
         "to": to_name,
-        "changes": page.into_rows(),
+        "changes": rows,
         "more": next.is_some(),
         "next": next,
         "omitted_tables": omitted,
-    }))
+    });
+    session.note(ReadOf::diff("diff", from_name, to_name, listed))?;
+    Ok(answer)
 }
 
 /// The page of `changes`, which are in key order, after `last_key`: the
@@ -433,7 +448,12 @@ fn commit<S: Storage, C: Clock>(session: &mut Session<S, C>, arguments: &Value) 
         // The branch holds nothing until it is made from main, so main
         // is what a first commit is compared with.
         let compared = if exists { branch.as_str() } else { MAIN_BRANCH };
-        only_if::check_readable(session, compared, expected)?;
+        // Whether the commit is made says what the key holds.
+        let what = ReadOf::key("commit", compared, &expected.key);
+        if let Err(refusal) = only_if::check_readable(session, compared, expected) {
+            return Err(session.denied(what, refusal));
+        }
+        session.note(what)?;
     }
     // Before the branch is made: a commit the store would refuse must
     // leave nothing behind, not even an empty branch.
@@ -516,7 +536,11 @@ fn put<S: Storage, C: Clock>(session: &mut Session<S, C>, arguments: &Value) -> 
         // Such a key holds one value on every branch; the token is
         // asked about the branch a `get` of it would read.
         let branch = read_branch(session, &Value::Null)?;
-        only_if::check_readable(session, &branch, expected)?;
+        let what = ReadOf::key("put", &branch, &expected.key);
+        if let Err(refusal) = only_if::check_readable(session, &branch, expected) {
+            return Err(session.denied(what, refusal));
+        }
+        session.note(what)?;
         only_if::require_no_history(&session.store, expected)?;
     }
     let written = edits.len();

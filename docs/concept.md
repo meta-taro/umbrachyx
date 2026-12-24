@@ -51,7 +51,7 @@ and how cheap a mistake is**.
 | Probing by failing is costly | Asking what its token allows before trying | Built for MCP (`permissions`), after 0.3.0 |
 | Moves on while a change waits | Reading the decision and its reason later, by itself | Built for MCP (`status`), after 0.3.0 |
 | Sends again after a timeout | A write that is safe to send twice | Not built |
-| May leak what it reads | Reads recorded as writes are | Not built |
+| May leak what it reads | Reads recorded as writes are | Built: every read under a token is in the log with its holder, keys and time; a person who may approve everything asks who read what (`UMBRA.READS`, the MCP `reads` tool). A replica, which cannot record them, refuses reads under a token |
 | Acts on what the documentation says | Documentation that is run, limits that are written down, and the losing numbers published | Built |
 
 The rows marked "not built" are the direction after the first release;

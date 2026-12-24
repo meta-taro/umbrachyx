@@ -71,16 +71,25 @@ impl From<StoreError> for Stopped {
     }
 }
 
+/// Why a question has no answer, as the caller is told it.
+pub(super) enum Unanswered {
+    /// The token refused it.
+    ByToken(Reply),
+    /// Anything else: an unknown branch, a store that keeps no past.
+    Other(Reply),
+}
+
+/// The answer, or the refusal to send instead.
 pub(super) fn answer(
     writer: &Writer,
     served: &str,
     reads: &Reads<'_>,
     question: &Question,
-) -> Reply {
+) -> Result<Value, Unanswered> {
     match answer_to(writer, served, reads, question) {
-        Ok(answer) => Reply::Bulk(Some(answer.to_string().into_bytes())),
-        Err(Stopped::Token(denied)) => no_permission(denied),
-        Err(Stopped::Refused(refusal)) => refusal.reply(),
+        Ok(answer) => Ok(answer),
+        Err(Stopped::Token(denied)) => Err(Unanswered::ByToken(no_permission(denied))),
+        Err(Stopped::Refused(refusal)) => Err(Unanswered::Other(refusal.reply())),
     }
 }
 

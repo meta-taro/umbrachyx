@@ -32,9 +32,12 @@
 //! number that names a place says how many other keys the branch holds.
 //! Finding the place still reads the entries before it.
 
+use super::reads::Recorder;
 use super::resp::Reply;
 use super::session::{self, Session, no_permission};
 use crate::capability::{Denied, Reads};
+use crate::glob;
+use crate::reads_report::ReadOf;
 use crate::store::View;
 use crate::tree::Bytes;
 
@@ -46,6 +49,7 @@ const DEFAULT_COUNT: usize = 10;
 pub(super) fn answer(
     view: &View,
     branch: &str,
+    recorder: &Recorder<'_>,
     session: &Session,
     require_auth: bool,
     name: &str,
@@ -61,16 +65,36 @@ pub(super) fn answer(
     let token = token.as_ref();
     let holds =
         |key: &[u8]| session::may_read(token, branch, key).map(|()| view.contains(branch, key));
+    let answered =
+        |key: &[u8], reply: Reply| match recorder.note(token, ReadOf::key(name, branch, key)) {
+            Ok(()) => reply,
+            Err(refused) => refused,
+        };
+    let refused =
+        |key: &[u8], refusal| recorder.refused(token, ReadOf::key(name, branch, key), refusal);
     Some(match (name, args) {
         ("TYPE", [key]) => match holds(key) {
-            Ok(holds) => Reply::Simple(if holds { "string" } else { "none" }),
-            Err(refused) => refused,
+            Ok(holds) => answered(key, Reply::Simple(if holds { "string" } else { "none" })),
+            Err(refusal) => refused(key, refusal),
         },
         ("TTL", [key]) => match holds(key) {
-            Ok(holds) => Reply::Integer(if holds { -1 } else { -2 }),
-            Err(refused) => refused,
+            Ok(holds) => answered(key, Reply::Integer(if holds { -1 } else { -2 })),
+            Err(refusal) => refused(key, refusal),
         },
-        ("SCAN", [cursor, options @ ..]) => scan(view, branch, token, cursor, options),
+        ("SCAN", [cursor, options @ ..]) => match scan(view, branch, token, cursor, options) {
+            // What it asked for is its pattern; the number, the keys it
+            // returned.
+            Ok((reply, pattern, listed)) => {
+                match recorder.note(token, ReadOf::listing(name, branch, pattern, listed)) {
+                    Ok(()) => reply,
+                    Err(refused) => refused,
+                }
+            }
+            Err(Scanned::Refused(refusal, pattern)) => {
+                recorder.refused(token, ReadOf::listing(name, branch, pattern, 0), refusal)
+            }
+            Err(Scanned::Malformed(reply)) => reply,
+        },
         ("TYPE" | "TTL" | "SCAN", _) => Reply::Error(format!(
             "ERR wrong number of arguments for '{}' command",
             name.to_ascii_lowercase()
@@ -79,39 +103,59 @@ pub(super) fn answer(
     })
 }
 
-fn scan(
+/// Why a `SCAN` was not answered.
+enum Scanned<'o> {
+    /// The token refused it; what it asked for.
+    Refused(Reply, &'o [u8]),
+    /// Its arguments were not a `SCAN`'s.
+    Malformed(Reply),
+}
+
+/// The reply to a `SCAN`, with its pattern and how many keys it returned.
+fn scan<'o>(
     view: &View,
     branch: &str,
     token: Option<&Reads<'_>>,
     cursor: &[u8],
-    options: &[Vec<u8>],
-) -> Reply {
+    options: &'o [Vec<u8>],
+) -> Result<(Reply, &'o [u8], usize), Scanned<'o>> {
     let Some(skip) = std::str::from_utf8(cursor)
         .ok()
         .and_then(|cursor| cursor.parse::<usize>().ok())
     else {
-        return Reply::Error("ERR invalid cursor".to_owned());
+        return Err(Scanned::Malformed(Reply::Error(
+            "ERR invalid cursor".to_owned(),
+        )));
     };
     let Some((pattern, count)) = scan_options(options) else {
-        return Reply::Error("ERR syntax error".to_owned());
+        return Err(Scanned::Malformed(Reply::Error(
+            "ERR syntax error".to_owned(),
+        )));
     };
     let (keys, has_more) = match token {
         None => view.keys(branch, skip, count),
         Some(token) => match keys_of(view, branch, token, skip, count) {
             Ok(found) => found,
-            Err(denied) => return no_permission(denied),
+            Err(denied) => {
+                return Err(Scanned::Refused(
+                    no_permission(denied),
+                    pattern.unwrap_or_default(),
+                ));
+            }
         },
     };
     let next = if has_more { skip + count } else { 0 };
-    let keys = keys
+    let keys: Vec<Reply> = keys
         .into_iter()
-        .filter(|key| pattern.is_none_or(|pattern| matches(pattern, key)))
+        .filter(|key| pattern.is_none_or(|pattern| glob::matches(pattern, key)))
         .map(|key| Reply::Bulk(Some(key.to_vec())))
         .collect();
-    Reply::Array(vec![
+    let listed = keys.len();
+    let reply = Reply::Array(vec![
         Reply::Bulk(Some(next.to_string().into_bytes())),
         Reply::Array(keys),
-    ])
+    ]);
+    Ok((reply, pattern.unwrap_or_default(), listed))
 }
 
 /// One page of a walk by a connection held to `token`: of the `count`
@@ -160,91 +204,4 @@ fn scan_options(options: &[Vec<u8>]) -> Option<(Option<&[u8]>, usize)> {
         rest = tail;
     }
     rest.is_empty().then_some((pattern, count))
-}
-
-/// Whether `key` matches a glob as Redis writes them: `*` for any run, `?`
-/// for one byte, `[abc]`, `[^abc]` and `[a-z]` for one of a set, and `\` to
-/// take the next byte as it is.
-fn matches(pattern: &[u8], key: &[u8]) -> bool {
-    match pattern.split_first() {
-        None => key.is_empty(),
-        Some((b'*', rest)) => (0..=key.len()).any(|skip| matches(rest, &key[skip..])),
-        Some((b'?', rest)) => !key.is_empty() && matches(rest, &key[1..]),
-        Some((b'[', rest)) => {
-            let Some((&first, key_rest)) = key.split_first() else {
-                return false;
-            };
-            match class(rest, first) {
-                Some((true, after)) => matches(after, key_rest),
-                Some((false, _)) => false,
-                // No closing `]`: the `[` is an ordinary byte.
-                None => first == b'[' && matches(rest, key_rest),
-            }
-        }
-        Some((b'\\', [escaped, rest @ ..])) => {
-            key.first() == Some(escaped) && matches(rest, &key[1..])
-        }
-        Some((&byte, rest)) => key.first() == Some(&byte) && matches(rest, &key[1..]),
-    }
-}
-
-/// Whether `byte` is in the set that starts `pattern` (just after `[`), and
-/// the pattern after its `]`; `None` if there is no `]`.
-fn class(pattern: &[u8], byte: u8) -> Option<(bool, &[u8])> {
-    let (negated, mut rest) = match pattern.split_first() {
-        Some((b'^', rest)) => (true, rest),
-        _ => (false, pattern),
-    };
-    let mut found = false;
-    loop {
-        match rest {
-            [] => return None,
-            [b']', after @ ..] => return Some((found != negated, after)),
-            [b'\\', escaped, after @ ..] => {
-                found |= *escaped == byte;
-                rest = after;
-            }
-            [low, b'-', high, after @ ..] if *high != b']' => {
-                let (low, high) = ((*low).min(*high), (*low).max(*high));
-                found |= (low..=high).contains(&byte);
-                rest = after;
-            }
-            [single, after @ ..] => {
-                found |= *single == byte;
-                rest = after;
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::matches;
-
-    #[test]
-    fn globs_match_as_redis_does() {
-        let cases: [(&str, &str, bool); 14] = [
-            ("*", "", true),
-            ("player/*", "player/7/gems", true),
-            ("player/*", "players/7", false),
-            ("h?llo", "hello", true),
-            ("h?llo", "hllo", false),
-            ("h[ae]llo", "hallo", true),
-            ("h[ae]llo", "hillo", false),
-            ("h[^e]llo", "hallo", true),
-            ("h[^e]llo", "hello", false),
-            ("h[a-b]llo", "hbllo", true),
-            ("h[a-b]llo", "hcllo", false),
-            ("a\\*b", "a*b", true),
-            ("a\\*b", "axb", false),
-            ("a[b", "a[b", true),
-        ];
-        for (pattern, key, expected) in cases {
-            assert_eq!(
-                matches(pattern.as_bytes(), key.as_bytes()),
-                expected,
-                "{pattern} against {key}"
-            );
-        }
-    }
 }

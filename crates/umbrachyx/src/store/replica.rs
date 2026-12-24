@@ -88,6 +88,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
             if let Record::Erase(erase) = record {
                 self.note_erased(erase.key_fingerprint, before + at as u64 + 1);
             }
+            self.keep_reads_of(record, before + at as u64);
             self.apply(record)
                 .map_err(|error| StoreError::Inconsistent(error.to_string()))?;
             if let (Record::Erase(erase), Some(sealer)) = (record, &mut self.sealer)
