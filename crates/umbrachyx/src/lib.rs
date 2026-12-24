@@ -5,10 +5,12 @@
 //! session that lets an agent read and write within its token exist so far. See `docs/concept.md` for what this crate is meant to become.
 
 pub mod capability;
+mod glob;
 pub mod hamt;
 pub mod keys;
 pub mod log;
 pub mod mcp;
+mod reads_report;
 mod report;
 pub mod server;
 #[cfg(test)]

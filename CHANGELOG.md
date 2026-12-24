@@ -2,6 +2,47 @@
 
 ## Unreleased
 
+- **A `SCAN ... MATCH` pattern is matched in time linear in the key.**
+  The matcher tried every way each `*` could stretch, so a pattern such
+  as `*?*?*?*?*?*?*?*?*?*?*?*?*?*?x` took about a second for one 30-byte
+  key, on the serving thread. It now keeps only the last `*` to go back
+  to, and answers the same for every pattern; the same matcher finds
+  which recorded listings a key may have come back in.
+- **Reads are recorded.** Every read made under a capability token (an
+  MCP session, or a Redis connection that sent `AUTH`) is a record in
+  the log: the token's holder, the time, the branch or revisions, the
+  command or tool, and the key, or for a listing what it asked and how
+  many keys it returned; never a value. A read is answered without
+  waiting for its record, which goes to disk with the next write, or
+  alone within 100 ms: a crash can lose only read records not yet
+  synced. A read whose record cannot be kept is refused. Reads without
+  a token are not recorded, and a `GET` without one costs what it did;
+  one under a token costs about 9% more. Writes carry the reads noted
+  before them, and reads are synced alone only once the oldest has
+  waited 100 ms, so with a token reading 100,000 times a second a
+  `SET`'s answer took what it did, and at 1.3 million a second its 99th
+  percentile half a millisecond more. `UMBRA.READS KEY <key> | HOLDER <holder>` and the
+  MCP `reads` tool say who read what, to a token that may approve every
+  key and to no other. Compaction, replicas, backups and the export keep
+  them. Every command and tool that reads is recorded, `UMBRA.PENDING`,
+  `UMBRA.DECISIONS`, `UMBRA.BACKUP`, `UMBRA.REPLICATION`, a conflicting
+  `UMBRA.APPROVE` and the MCP `status` and `permissions` among them, and
+  so is a read the token refused, marked refused with the key asked for;
+  the caller is told the same words as before. A diff's two revisions
+  are fields of their own. A run of reads names its holder, branch and operation once:
+  about 30 bytes a `GET` in the log and 39 in memory. A replica cannot
+  record reads, so it refuses those made under a token; reads without
+  one are answered there as before. A connection without `AUTH`
+  may ask `UMBRA.READS` where the server does not require
+  authentication, as it may read everything. The log format stays
+  version 4, and older logs open as before; **a log holding reads cannot
+  be opened by an earlier version, so upgrade replicas before their
+  primary.** Only the newest 32 MiB of reads are held in memory; older
+  ones are read from the log when asked about, and `UMBRA.READS` asks
+  without the store or a sync, a page looking at a million reads at
+  most. A read whose own record would pass 64 KiB is refused; a
+  record the log refuses leaves its reads held again. `docs/agents.md`;
+  `docs/decisions.md`, "Reads are recorded".
 - **The same write sent twice counts once.** The MCP `commit` tool takes
   an optional `once`, and `SET` takes `ONCE id`: a name the writer
   chooses per write, such as a UUID. Sent again by the same writer, after

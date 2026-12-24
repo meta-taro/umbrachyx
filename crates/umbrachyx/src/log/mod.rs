@@ -4,15 +4,17 @@
 //! tree and the history are rebuilt from this log, so if the log is wrong,
 //! everything above it is wrong too.
 
-mod base;
+pub(crate) mod base;
 mod compact;
 mod copy;
 mod header;
+pub(crate) mod reads;
 pub(crate) mod record;
 mod storage;
 
 use std::fmt;
 use std::io;
+use std::sync::Arc;
 
 use base::BaseHeader;
 use header::{Header, Start};
@@ -22,9 +24,10 @@ pub(crate) use copy::CopyCheck;
 pub(crate) use header::HEADER_LEN;
 pub use header::LogId;
 pub(crate) use header::is_start as is_start_of_a_log;
+pub use reads::{Read, ReadBatch};
 pub use record::{Branch, Commit, Edit, Engine, Erase, MAX_PAYLOAD_LEN, Record, Reject, Table};
 pub(crate) use storage::sync_parent_dir;
-pub use storage::{FileStorage, Storage};
+pub use storage::{FileStorage, LogReader, Storage};
 
 #[derive(Debug)]
 pub enum LogError {
@@ -479,6 +482,22 @@ impl<S: Storage> Log<S> {
 
     /// Which of the records the file holds is the `records`th of the
     /// log, or `None` for one before the file, which only a base holds.
+    /// Where the frame of record `number` is in the file, and how long it
+    /// is, if the file holds it.
+    pub(crate) fn frame_of(&self, number: u64) -> Option<(u64, u64)> {
+        let at = usize::try_from(self.local(number)?).ok()?;
+        let end = *self.ends.get(at)?;
+        let start = at
+            .checked_sub(1)
+            .map_or(HEADER_LEN as u64, |before| self.ends[before]);
+        Some((start, end - start))
+    }
+
+    /// Reads the log's file beside it, if its storage can.
+    pub(crate) fn reader(&self) -> Option<Arc<dyn LogReader>> {
+        self.storage.reader()
+    }
+
     fn local(&self, records: u64) -> Option<u64> {
         records.checked_sub(self.header.first_record)
     }

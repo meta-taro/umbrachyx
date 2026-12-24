@@ -34,7 +34,7 @@
 //! runs the committer calls `sync_puts` as often as it promises to.
 
 use std::io;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
@@ -47,7 +47,7 @@ use super::{
     Request, Review, Store, StoreError, View,
 };
 use crate::log::record::{commit_len, edits_len};
-use crate::log::{Edit, LogError, Storage};
+use crate::log::{Edit, LogError, Read, ReadBatch, Storage};
 
 mod copies;
 #[cfg(test)]
@@ -132,6 +132,17 @@ trait Engine: Send + Sync {
     fn should_sync_puts_now(&self) -> bool;
     /// Whether the log refused puts that were already answered.
     fn lost_answered_puts(&self) -> bool;
+    /// See [`Writer::note_read`].
+    fn note_read(&self, read: &Read<'_>) -> Result<bool, StoreError>;
+    /// Whether reads were answered whose records the log does not hold.
+    fn has_pending_reads(&self) -> bool;
+    /// See [`Writer::oldest_pending_read`].
+    fn oldest_pending_read(&self) -> Option<Instant>;
+    /// See [`Writer::when_reads_wait`].
+    fn when_reads_wait(&self, tell: Box<dyn Fn() + Send + Sync>);
+    /// Writes the queue, then the reads the log does not hold yet. The
+    /// caller holds the turn.
+    fn sync_reads(&self) -> Result<(), StoreError>;
     /// Whether any cell is beside a tree, waiting or handed over.
     #[cfg(test)]
     fn has_cells_beside_the_trees(&self) -> bool;
@@ -175,6 +186,29 @@ struct Core<S: Storage, C: Clock> {
     is_aside_open: AtomicBool,
     /// The thread that puts cells into the trees, if there is one.
     tree: OnceLock<TreeHand>,
+    /// Reads answered under a token by the threads that serve, held here
+    /// so that noting one never waits for the store, which is held for as
+    /// long as a sync takes. Moved to the store before it writes.
+    reads: Mutex<Noted>,
+    /// Whether the store holds reads the log does not, as of the last
+    /// write.
+    store_has_reads: AtomicBool,
+    /// When the oldest of the reads the store holds was noted.
+    store_reads_since: Mutex<Option<Instant>>,
+    /// How many bytes of reads the store holds, as of the last look.
+    store_reads_len: AtomicUsize,
+    /// Told whenever reads come to wait in the store, whichever thread
+    /// moved them there: whoever keeps the time they must be synced by.
+    when_reads_wait: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    /// Whether the log takes no more records, so no read can be recorded.
+    refuses_reads: AtomicBool,
+}
+
+/// Reads noted by the threads that serve, and when the oldest was.
+#[derive(Default)]
+struct Noted {
+    reads: ReadBatch,
+    since: Option<Instant>,
 }
 
 impl<S: Storage, C: Clock> Core<S, C> {
@@ -193,10 +227,12 @@ impl<S: Storage, C: Clock> Core<S, C> {
             return;
         };
         let before = held.log_records();
+        let moved = self.move_reads(held);
         let answers = write_group(held, group, &self.published, |store| {
             self.tend_the_tree(store);
         });
         self.note_unsynced(held);
+        self.tell_if_reads_wait(moved);
         let after = held.log_records();
         // Not held while waiting: answering a replica reads the store.
         drop(store);
@@ -393,8 +429,64 @@ impl<S: Storage, C: Clock> Core<S, C> {
         *records > after
     }
 
+    /// Moves the reads noted so far to the store, to go with what it
+    /// writes next. The caller holds the store.
+    fn move_reads(&self, store: &mut Store<S, C>) -> bool {
+        let mut noted = lock(&self.reads);
+        let moves = !noted.reads.is_empty();
+        if let Some(since) = noted.since.take() {
+            lock(&self.store_reads_since).get_or_insert(since);
+        }
+        store.hold_answered_reads(&mut noted.reads);
+        drop(noted);
+        // Said at once, not after the write: whoever looks meanwhile must
+        // find them, in the store if no longer beside it.
+        self.note_reads_held(store);
+        moves
+    }
+
+    /// Tells whoever keeps the time reads must be synced by, if reads
+    /// moved to the store by this thread are still waiting there once
+    /// it wrote: a group that wrote no record leaves them.
+    fn tell_if_reads_wait(&self, moved: bool) {
+        if moved
+            && self.store_has_reads.load(Ordering::Acquire)
+            && let Some(tell) = self.when_reads_wait.get()
+        {
+            tell();
+        }
+    }
+
+    /// Notes whether the store holds reads for the log, and how many.
+    fn note_reads_held(&self, store: &Store<S, C>) {
+        let has_reads = store.has_pending_reads();
+        if !has_reads {
+            *lock(&self.store_reads_since) = None;
+        }
+        self.store_reads_len
+            .store(store.pending_reads_len(), Ordering::Release);
+        self.store_has_reads.store(has_reads, Ordering::Release);
+    }
+
+    /// When the oldest read the log does not hold was noted.
+    fn oldest_pending_read(&self) -> Option<Instant> {
+        let noted = lock(&self.reads).since;
+        let held = if self.store_has_reads.load(Ordering::Acquire) {
+            *lock(&self.store_reads_since)
+        } else {
+            None
+        };
+        match (noted, held) {
+            (Some(noted), Some(held)) => Some(noted.min(held)),
+            (noted, held) => noted.or(held),
+        }
+    }
+
     fn note_unsynced(&self, store: &Store<S, C>) {
         self.note_records(store);
+        self.note_reads_held(store);
+        self.refuses_reads
+            .store(store.refuses_records(), Ordering::Release);
         self.has_unsynced_puts
             .store(store.has_unsynced_puts(), Ordering::Release);
         self.is_filling
@@ -415,6 +507,10 @@ impl<S: Storage, C: Clock> Core<S, C> {
             *aside = store.aside();
             self.is_aside_open.store(aside.is_some(), Ordering::Release);
         }
+        if store.has_unsynced_puts() {
+            // Written with the puts, whose sync this thread waits for.
+            let _ = self.move_reads(store);
+        }
         let synced = store.sync_puts();
         // Closed before the store is let go: a put that finds it shut
         // waits for the store, and so comes after the ones taken in.
@@ -426,6 +522,46 @@ impl<S: Storage, C: Clock> Core<S, C> {
         synced
     }
 
+    /// Writes the queue, then the reads not yet in the log. The caller
+    /// holds the turn.
+    fn sync_reads_now(&self) -> Result<(), StoreError> {
+        self.write_queue();
+        let mut held = lock(&self.store);
+        let store = held.as_mut().ok_or(StoreError::Stopped)?;
+        // Synced here and now, so nobody need be told.
+        let _ = self.move_reads(store);
+        let synced = store.sync_reads();
+        self.note_unsynced(store);
+        synced
+    }
+
+    /// See [`Writer::note_read`].
+    fn note_read(&self, read: &Read<'_>) -> Result<bool, StoreError> {
+        if self.is_following {
+            return Err(StoreError::ReadOnReplica);
+        }
+        if self.refuses_reads.load(Ordering::Acquire) {
+            return Err(StoreError::ReadNotRecorded);
+        }
+        if ReadBatch::longest_len(read) > super::MAX_READ_LEN {
+            return Err(StoreError::ReadTooLarge);
+        }
+        let mut noted = lock(&self.reads);
+        // What waits beside the store and in it, together.
+        let held = noted.reads.byte_len() + self.store_reads_len.load(Ordering::Acquire);
+        if held >= super::MAX_PENDING_READS_LEN {
+            return Err(StoreError::ReadNotRecorded);
+        }
+        // The first since the reads were last moved to the store: whoever
+        // moved them may not be the thread that keeps the time.
+        let is_first = noted.reads.is_empty();
+        if is_first {
+            noted.since = Some(Instant::now());
+        }
+        noted.reads.push(read);
+        Ok(is_first)
+    }
+
     /// Writes what is queued, and the puts answered before they were on
     /// disk, and takes the store out.
     fn stop(&self) -> Option<Store<S, C>> {
@@ -433,6 +569,9 @@ impl<S: Storage, C: Clock> Core<S, C> {
         // If the log refuses them, it refuses every write from then on:
         // whoever takes the store finds that out from the store itself.
         let _ = self.sync_puts(false);
+        // So do the reads: a read answered is recorded unless the log
+        // refuses it.
+        let _ = self.sync_reads_now();
         let mut store = lock(&self.store).take()?;
         // Whoever takes it has no thread to put cells into its trees.
         store.let_cells_wait(0);
@@ -593,6 +732,27 @@ where
         self.lost_answered_puts.load(Ordering::Acquire)
     }
 
+    fn note_read(&self, read: &Read<'_>) -> Result<bool, StoreError> {
+        Core::note_read(self, read)
+    }
+
+    fn has_pending_reads(&self) -> bool {
+        self.store_has_reads.load(Ordering::Acquire) || !lock(&self.reads).reads.is_empty()
+    }
+
+    fn oldest_pending_read(&self) -> Option<Instant> {
+        Core::oldest_pending_read(self)
+    }
+
+    fn when_reads_wait(&self, tell: Box<dyn Fn() + Send + Sync>) {
+        // Set once, by whoever serves; a second is not taken.
+        let _ = self.when_reads_wait.set(tell);
+    }
+
+    fn sync_reads(&self) -> Result<(), StoreError> {
+        Core::sync_reads_now(self)
+    }
+
     #[cfg(test)]
     fn has_cells_beside_the_trees(&self) -> bool {
         lock(&self.store)
@@ -689,6 +849,12 @@ where
                 aside: Mutex::new(None),
                 is_aside_open: AtomicBool::new(false),
                 tree: OnceLock::new(),
+                reads: Mutex::new(Noted::default()),
+                store_has_reads: AtomicBool::new(false),
+                store_reads_since: Mutex::new(None),
+                store_reads_len: AtomicUsize::new(0),
+                when_reads_wait: OnceLock::new(),
+                refuses_reads: AtomicBool::new(false),
             }),
         }
         .with_a_thread_for_the_trees()
@@ -895,6 +1061,54 @@ impl Writer {
     pub fn sync_puts(&self) -> Result<(), StoreError> {
         let _turn = self.engine.turns().take_to_write_held_puts();
         self.engine.sync_puts()
+    }
+
+    /// Notes a read made under a capability token, to be recorded in the
+    /// log with the next group written or by [`Writer::sync_reads`]. It
+    /// costs copying the read's fields under a lock no sync holds, and
+    /// never waits for the disk. Says whether it is the first read noted
+    /// since the reads were last handed to the store, which may have
+    /// happened on any thread: whoever calls `sync_reads` must then hear
+    /// of it, and call it within [`READS_SYNC_WITHIN`](super::READS_SYNC_WITHIN)
+    /// unless a write carries it sooner.
+    ///
+    /// Refused, and the read is not to be answered, if it could not be
+    /// recorded: the log takes no more records, or holds as many reads
+    /// ahead of it as it may; or the store follows another, writes
+    /// nothing of its own, and so cannot record it
+    /// ([`StoreError::ReadOnReplica`]).
+    pub fn note_read(&self, read: &Read<'_>) -> Result<bool, StoreError> {
+        self.engine.note_read(read)
+    }
+
+    /// Whether reads were answered whose records the log does not hold.
+    pub fn has_pending_reads(&self) -> bool {
+        self.engine.has_pending_reads()
+    }
+
+    /// When the oldest read whose record the log does not hold was
+    /// noted, as near as a group handing reads to the store tells: a
+    /// read is never older than this says. `None` if every read is in
+    /// the log.
+    pub fn oldest_pending_read(&self) -> Option<Instant> {
+        self.engine.oldest_pending_read()
+    }
+
+    /// Has `tell` called whenever reads come to wait in the store for the
+    /// log, whichever thread moved them there: a group written on any
+    /// thread hands over the reads noted beside the store, and one that
+    /// writes no record leaves them waiting. For whoever calls
+    /// [`Writer::sync_reads`] in time, so that it never sleeps while reads
+    /// wait. Set once; a second call is ignored.
+    pub fn when_reads_wait(&self, tell: impl Fn() + Send + Sync + 'static) {
+        self.engine.when_reads_wait(Box::new(tell));
+    }
+
+    /// Writes everything queued, then the reads noted and not yet in the
+    /// log, and returns once they are durable.
+    pub fn sync_reads(&self) -> Result<(), StoreError> {
+        let _turn = self.engine.turns().take();
+        self.engine.sync_reads()
     }
 
     /// Answers `question` from the store once the commits sent before it

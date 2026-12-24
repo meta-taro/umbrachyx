@@ -6,12 +6,13 @@
 //! kept, and the network between a replica and its primary.
 
 mod backup_run;
-mod disk;
+pub(crate) mod disk;
 mod key_disk;
 mod keys_run;
 mod net;
 mod once_run;
 mod plain_run;
+mod reads_run;
 mod rng;
 mod run;
 mod sealed_run;
