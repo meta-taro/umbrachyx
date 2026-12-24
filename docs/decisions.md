@@ -768,7 +768,8 @@ checker to hold the shared secret that mints tokens.
     first; a question reads the cells where they are.
   - **Without that thread nothing waits past its record**: the library,
     the command line and the simulation put each record's cells in as
-    before, and a log being replayed puts in 65,536 at a time.
+    before, and a log being replayed puts in 65,536 at a time (since
+    2026-12-25, up to 1,048,576: "Opening a log puts its cells in once").
 
   In that container, a server of each build in turn on a fresh log,
   three rounds
@@ -1085,6 +1086,27 @@ checker to hold the shared secret that mints tokens.
   thread that serves spent two fifths of its samples asking the
   operating system what had arrived, which it does again and again for
   50 µs before it sleeps; that is the next largest cost on this path.
+- **Opening a log puts its cells in once** (2026-12-25; measured,
+  taken). A log being replayed let 65,536 cells wait beside a tree
+  before putting them in. Drawn at random from a million keys, that
+  many land in nearly every leaf, so opening a log of five million
+  `SET`s over a million keys rebuilt most of the tree 76 times: a time
+  profile on a laptop put 32% of opening there. Up to 1,048,576 cells
+  now wait. Only the newest cell of each key waits, so a log over fewer
+  keys than that puts its cells in once, at the end, and the tree it
+  makes is the same: its shape depends only on the keys it holds. On a
+  laptop that other work kept busy, four rounds taken in turn with
+  `bench/restart.sh`'s history log, opening took 75.5–75.6 billion
+  instructions where it took 97.6–98.1 and 33.6–39.7 billion cycles
+  where it took 36.3–44.4, and peaked at 3,545–3,546 MB where it peaked
+  at 3,708: fewer trees are made and dropped on the way. The time on
+  the clock moved with the other work, 10.8–20.1 s against 12.7–20.1,
+  and was longer in one round of four
+  ([`bench/results/2026-12-25-open/`](../bench/results/2026-12-25-open/)).
+  A test opens one log with from no cells to any number waiting and
+  finds every head, cell, history and commit the same. **Look again
+  if** a log over many more keys than the bound opens slower than
+  this, or the waiting cells take more memory than the trees saved.
 - **No hash index of current values beside the tree** (measured, not
   taken). A table that keeps its history answers a `GET` by walking the
   prolly tree; an index of current values would answer it with one
