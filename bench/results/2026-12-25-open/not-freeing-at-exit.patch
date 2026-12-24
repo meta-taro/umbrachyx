@@ -1,0 +1,34 @@
+diff --git a/crates/umbrachyx/src/bin/umbrachyx/main.rs b/crates/umbrachyx/src/bin/umbrachyx/main.rs
+index b4e4f42..db7dced 100644
+--- a/crates/umbrachyx/src/bin/umbrachyx/main.rs
++++ b/crates/umbrachyx/src/bin/umbrachyx/main.rs
+@@ -363,7 +363,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
+         Store::open_sealed(storage, keys, SystemClock)
+     };
+     let mut store = opened.map_err(|e| format!("{path}: {e}"))?;
+-    match command.as_str() {
++    let ran = match command.as_str() {
+         "commit" => commit(&mut store, &args),
+         "put" => put(&mut store, &args),
+         "get" => get(&store, &args),
+@@ -378,10 +378,17 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
+         "table" => table(&mut store, &args),
+         "tables" => tables(&store, &args),
+         "backup" => back_up(&mut store, &args),
+-        "serve" => serve(store, &args),
+-        "mcp" => tokens::mcp(store, &args),
++        "serve" => return serve(store, &args),
++        "mcp" => return tokens::mcp(store, &args),
+         other => Err(format!("unknown command {other:?}\n\n{USAGE}")),
+-    }
++    };
++    // Every write the command made is durable by now, and nothing the
++    // store holds does anything when it is dropped. The process ends
++    // here and its memory goes back at once; dropping the store first
++    // let go of every commit and tree node one at a time, which after
++    // opening a log of five million writes took a sixth of the command.
++    std::mem::forget(store);
++    ran
+ }
+ 
+ /// Prints every record of the log, a line of JSON each. A reader that

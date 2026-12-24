@@ -1,0 +1,57 @@
+diff --git a/crates/umbrachyx/src/store/mod.rs b/crates/umbrachyx/src/store/mod.rs
+index 9595b1c..c5ab332 100644
+--- a/crates/umbrachyx/src/store/mod.rs
++++ b/crates/umbrachyx/src/store/mod.rs
+@@ -1725,7 +1725,12 @@ impl<S: Storage, C: Clock> Store<S, C> {
+             time: commit.time,
+             latest_from: u32::try_from(written.len())
+                 .expect("a record holds fewer cells than a u32 counts"),
+-            cells: written.into_iter().chain(latest_written).collect(),
++            cells: if latest_written.is_empty() {
++                // Made to its length, so boxed without being moved.
++                written.into_boxed_slice()
++            } else {
++                written.into_iter().chain(latest_written).collect()
++            },
+         };
+         let info = Arc::new(info);
+         head.wait(cells, Some(&info));
+@@ -1917,6 +1922,12 @@ fn cells_of(
+     id: &CommitId,
+     is_latest: &dyn Fn(&[u8]) -> bool,
+ ) -> Vec<(Bytes, Bytes)> {
++    // Most commits set one key: no map is made to sort one cell.
++    if let [edit] = commit.changes.as_slice()
++        && let Some(value) = &edit.value
++    {
++        return vec![(Arc::from(edit.key.as_slice()), encode_cell(id, Some(value)))];
++    }
+     let mut written: BTreeMap<&[u8], Option<&[u8]>> = BTreeMap::new();
+     for edit in &commit.changes {
+         // Only a removal asks whether the key is live, and asking walks
+@@ -1982,16 +1993,15 @@ fn rebuilt(tree: &Tree, before: BTreeMap<Bytes, Option<Bytes>>) -> Tree {
+ 
+ /// A cell in the tree: the commit id, then a flag, then the value if any.
+ fn encode_cell(commit: &CommitId, value: Option<&[u8]>) -> Bytes {
+-    let mut bytes = Vec::with_capacity(COMMIT_ID_LEN + 1 + value.map_or(0, <[u8]>::len));
+-    bytes.extend_from_slice(commit);
+-    match value {
+-        None => bytes.push(REMOVED),
+-        Some(value) => {
+-            bytes.push(PRESENT);
+-            bytes.extend_from_slice(value);
+-        }
+-    }
+-    Arc::from(bytes)
++    // Gathered straight into the shared slice: a vector first is one
++    // more allocation, and one more copy, for every cell written.
++    let mark = if value.is_some() { PRESENT } else { REMOVED };
++    commit
++        .iter()
++        .copied()
++        .chain(std::iter::once(mark))
++        .chain(value.unwrap_or_default().iter().copied())
++        .collect()
+ }
+ 
+ /// The value a cell holds, where it lies in the cell: `None` for a

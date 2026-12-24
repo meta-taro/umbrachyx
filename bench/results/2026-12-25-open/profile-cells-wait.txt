@@ -1,0 +1,93 @@
+total 17018 ms {'Main Thread': 17018}
+== self ==
+    2630  15.5%  _RNvMNtCs1NUPSzsxGNs_9umbrachyx4hamtNtB2_4Hamt3get
+    2011  11.8%  _RNvNtCsgVZ8bF4dZrP_6blake38portable17compress_in_place
+    1292   7.6%  _rjem_sdallocx.cold.1
+     927   5.4%  _platform_memmove
+     831   4.9%  _rjem_je_arena_ptr_array_flush
+     731   4.3%  _RNvNtCs1NUPSzsxGNs_9umbrachyx4hamt3put
+     587   3.4%  _RINvMNtNtCs1NUPSzsxGNs_9umbrachyx5store2idNtB3_6Fields10push_arrayKj1_EB7_
+     583   3.4%  _rjem_malloc
+     479   2.8%  _RNvMNtNtCs1NUPSzsxGNs_9umbrachyx5store2idNtB2_6Fields7push_id
+     439   2.6%  _RNvMs8_NtCs1NUPSzsxGNs_9umbrachyx5storeINtB5_5StoreNtNtNtB7_3log7storage11FileStorageNtB5_11SystemClockE12app
+     329   1.9%  _rjem_je_bin_slab_reg_alloc_batch
+     293   1.7%  _platform_memcmp
+     195   1.1%  _RNvNtNtCslWxY2MhVcag_4core3str8converts9from_utf8
+     193   1.1%  into_iter<core::iter::adapters::chain::Chain<alloc::vec::into_iter::IntoIter<>, alloc::vec::into_iter::IntoIte
+     173   1.0%  _RNvXs3_NtNtCslWxY2MhVcag_4core4hash3sipINtB5_6HasherNtB5_11Sip13RoundsENtB7_6Hasher5writeCs1NUPSzsxGNs_9umbra
+     169   1.0%  _RNvXs4_NtCs6KVRSXc8uZF_5alloc6stringNtB5_6StringNtNtCslWxY2MhVcag_4core5clone5Clone5clone
+     157   0.9%  atomic_sub<>
+     149   0.9%  _RINvNtCslWxY2MhVcag_4core3ptr9drop_glueNtNtCs1NUPSzsxGNs_9umbrachyx5store7WrittenEBF_
+     147   0.9%  _RNvNtNtCs1NUPSzsxGNs_9umbrachyx5store2id9commit_id
+     133   0.8%  _RINvMs6_NtCs7oNAfGD06J0_9hashbrown3rawINtB6_8RawTableTAhj20_INtNtCs6KVRSXc8uZF_5alloc4sync3ArcNtNtCs1NUPSzsxG
+     133   0.8%  pthread_getspecific
+     125   0.7%  _RNvXNtNtCs6KVRSXc8uZF_5alloc3vec14spec_from_iterINtB4_3VecNtNtNtCs1NUPSzsxGNs_9umbrachyx3log6record6CommitEIN
+     123   0.7%  DYLD-STUB$$pthread_getspecific
+     122   0.7%  OUTLINED_FUNCTION_14
+     116   0.7%  find_or_find_insert_index_inner
+     115   0.7%  DYLD-STUB$$memcmp
+     106   0.6%  DYLD-STUB$$memcpy
+     103   0.6%  _rjem_sdallocx
+      97   0.6%  OUTLINED_FUNCTION_6
+      90   0.5%  _RNvMNtNtCs4FawdGZxr1h_9crc32fast11specialized7aarch64NtB2_5State6update
+      89   0.5%  OUTLINED_FUNCTION_20
+      88   0.5%  OUTLINED_FUNCTION_36
+      88   0.5%  _RINvNtNtNtNtCslWxY2MhVcag_4core5slice4sort8unstable9quicksort9quicksortTINtNtCs6KVRSXc8uZF_5alloc4sync3ArcShE
+      86   0.5%  _RNvCsgVZ8bF4dZrP_6blake34hash
+      84   0.5%  _RNvMs1_NtNtCs1NUPSzsxGNs_9umbrachyx5store4headNtB5_4Head4wait
+      83   0.5%  _RNvMs4_NtNtNtNtCs6KVRSXc8uZF_5alloc11collections5btree3map5entryINtB5_11VacantEntryRShINtNtCslWxY2MhVcag_4cor
+      71   0.4%  new<alloc::sync::ArcInner<>>
+      66   0.4%  OUTLINED_FUNCTION_19
+      65   0.4%  _RNvMsa_CsgVZ8bF4dZrP_6blake3NtB5_10ChunkState6update
+      65   0.4%  __mmap
+      63   0.4%  layout_to_flags
+      63   0.4%  _RNvXs3_NtNtCslWxY2MhVcag_4core4hash3sipINtB5_6HasherNtB5_11Sip13RoundsENtB7_6Hasher5writeCsaEkkQBvR1K2_9umbra
+      63   0.4%  _RNvMNtNtCs1NUPSzsxGNs_9umbrachyx5store6tablesNtB2_6Tables12note_written
+      61   0.4%  _RINvNtNtNtNtCslWxY2MhVcag_4core5slice4sort8unstable9quicksort9quicksortRTINtNtCs6KVRSXc8uZF_5alloc4sync3ArcSh
+      60   0.4%  clone<>
+== inclusive ==
+   17018 100.0%  start
+   17014 100.0%  _RNCINvNtCs7mRY9FNn263_3std2rt10lang_startNtNtB6_7process8ExitCodeE0CsaEkkQBvR1K2_9umbrachyx
+   17014 100.0%  main
+   17014 100.0%  run
+   17014 100.0%  _RNvNtCs7mRY9FNn263_3std2rt19lang_start_internal
+   17014 100.0%  call_once<> std::process::ExitCode, ()>
+   14609  85.8%  _RNvMs8_NtCs1NUPSzsxGNs_9umbrachyx5storeINtB5_5StoreNtNtNtB7_3log7storage11FileStorageNtB5_11SystemClockE9repl
+   14609  85.8%  replay<>
+   11953  70.2%  from_iter<[u8; 32], core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<core::slice::iter::Iter<
+   11893  69.9%  {closure#1}<>
+    7380  43.4%  _RNvMs8_NtCs1NUPSzsxGNs_9umbrachyx5storeINtB5_5StoreNtNtNtB7_3log7storage11FileStorageNtB5_11SystemClockE12app
+    3701  21.7%  _RNvNtNtCs1NUPSzsxGNs_9umbrachyx5store2id9commit_id
+    3010  17.7%  _rjem_sdallocx
+    2961  17.4%  from_iter<umbrachyx::store::Written, core::iter::adapters::map::Map<core::slice::iter::Iter<(alloc::sync::Arc<
+    2880  16.9%  for_each<core::iter::adapters::map::Map<core::slice::iter::Iter<(alloc::sync::Arc<>, alloc::sync::Arc<>)>, umb
+    2827  16.6%  {closure#4}<>
+    2824  16.6%  _RNvMs1_NtNtCs1NUPSzsxGNs_9umbrachyx5store4headNtB5_4Head6before
+    2792  16.4%  _RNvMNtCs1NUPSzsxGNs_9umbrachyx4hamtNtB2_4Hamt3get
+    2392  14.1%  drop_glue<hashbrown::raw::RawTable<([u8; 32], alloc::sync::Arc<>), alloc::alloc::Global>>
+    2249  13.2%  drop<>
+    2050  12.0%  _RNvMsn_NtCs6KVRSXc8uZF_5alloc4syncINtB5_3ArcNtNtCs1NUPSzsxGNs_9umbrachyx5store10CommitInfoE9drop_slowBK_
+    2011  11.8%  _RNvNtCsgVZ8bF4dZrP_6blake38portable17compress_in_place
+    1888  11.1%  _rjem_sdallocx.cold.1
+    1712  10.1%  _RNvCsgVZ8bF4dZrP_6blake34hash
+    1126   6.6%  _RNvMs1_NtNtCs1NUPSzsxGNs_9umbrachyx5store4headNtB5_4Head4wait
+    1068   6.3%  _RNvNtNtCs1NUPSzsxGNs_9umbrachyx3log6record14decode_payload
+    1068   6.3%  _RINvNtNtCslWxY2MhVcag_4core4iter8adapters11try_processINtNtB2_3map3MapINtNtNtB6_3ops5range5RangemENCNvNtNtCs1
+    1068   6.3%  _RNvXs1_NtCs1NUPSzsxGNs_9umbrachyx3logNtB5_8RecordedNtNtNtNtCslWxY2MhVcag_4core4iter6traits8iterator8Iterator4
+    1068   6.3%  _RNvNtNtCs1NUPSzsxGNs_9umbrachyx3log6record12decode_group
+    1056   6.2%  _RNvXNtNtCs6KVRSXc8uZF_5alloc3vec14spec_from_iterINtB4_3VecNtNtNtCs1NUPSzsxGNs_9umbrachyx3log6record6CommitEIN
+     969   5.7%  _RNvMNtCs1NUPSzsxGNs_9umbrachyx4hamtNtB2_4Hamt3put
+     932   5.5%  _rjem_je_sdallocx_default
+     927   5.4%  _platform_memmove
+     896   5.3%  _rjem_je_tcache_bin_flush_small
+     885   5.2%  _rjem_je_arena_ptr_array_flush
+     869   5.1%  _RNvNtCs1NUPSzsxGNs_9umbrachyx4hamt3put
+     868   5.1%  _RNvXs4_NtCs6KVRSXc8uZF_5alloc6stringNtB5_6StringNtNtCslWxY2MhVcag_4core5clone5Clone5clone
+     824   4.8%  _RNvNtNtCs1NUPSzsxGNs_9umbrachyx3log6record13decode_commit
+     788   4.6%  _RNvNtCs1NUPSzsxGNs_9umbrachyx5store8cells_of
+     721   4.2%  _RNvMs1_NtNtCs1NUPSzsxGNs_9umbrachyx5store4headNtB5_4Head6settle
+     721   4.2%  _RNvMs8_NtCs1NUPSzsxGNs_9umbrachyx5storeINtB5_5StoreNtNtNtB7_3log7storage11FileStorageNtB5_11SystemClockE6sett
+     703   4.1%  _rjem_malloc
+     688   4.0%  _RNvMs_NtNtCs1NUPSzsxGNs_9umbrachyx5store4headNtB4_8Entering5enter
+     617   3.6%  _RNvXs_NtNtCs6KVRSXc8uZF_5alloc3vec21spec_from_iter_nestedINtB6_3VecTINtNtB8_4sync3ArcShEB14_EEINtB4_18SpecFro
+     608   3.6%  drop_glue<>
