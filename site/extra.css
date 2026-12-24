@@ -53,7 +53,8 @@ tr.behind td:first-child {
    moved and faded (`transform` and `opacity`), which the browser does
    without painting again; the stars sway a short way and back rather than
    scroll their background, the glow of the near ones is part of the
-   gradient rather than a filter, and no panel blurs what is behind it. */
+   gradient rather than a filter, and no panel blurs what is behind it.
+   On a phone they do not move at all (below). */
 :root {
   color-scheme: dark;
   --bg: #04050b;
@@ -247,6 +248,23 @@ html::before {
 @media (prefers-reduced-motion: reduce) {
   .stars,
   .stars::before { animation: none !important; }
+}
+/* On a phone the stars stand still. Three moving layers wider than the
+   screen, each held in the graphics memory for its motion, were still too
+   heavy there to scroll smoothly: still, each is painted once at the
+   screen's size and kept as it is. */
+@media (hover: none) and (pointer: coarse), (max-width: 760px) {
+  .stars.far,
+  .stars.mid,
+  .stars.near {
+    animation: none;
+    will-change: auto;
+  }
+  .stars::before {
+    inset: 0;
+    animation: none;
+    will-change: auto;
+  }
 }
 
 /* The headline: darkness first, then what it keeps. */
