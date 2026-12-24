@@ -54,3 +54,43 @@ are the numbers to compare with the "before" ones.
 |---|---|---|---|---|---|
 | en | 0 | 0 | 0 | 0 | |
 | ja | 0 | 0 | 0 | 0 | |
+
+## 2026-12-25, after: the live site
+
+The same two URLs once the changes were published (`develop` at
+086298e), measured the same way as "before". Google Analytics now loads.
+
+| page | form factor | performance | accessibility | best practices | SEO |
+|---|---|---|---|---|---|
+| en | mobile | 92 (60/92/100) | 100 (100/100/100) | 100 (100/100/100) | 100 (100/100/100) |
+| en | desktop | 99 (99/99/99) | 100 (100/100/100) | 100 (100/100/100) | 100 (100/100/100) |
+| ja | mobile | 91 (91/91/97) | 100 (100/100/100) | 100 (100/100/100) | 100 (100/100/100) |
+| ja | desktop | 99 (99/99/99) | 100 (100/100/100) | 100 (100/100/100) | 100 (100/100/100) |
+
+| page | critical | serious | moderate | minor | rules |
+|---|---|---|---|---|---|
+| en | 0 | 0 | 0 | 0 | |
+| ja | 0 | 0 | 0 | 0 | |
+
+**What went down is performance, and it is the analytics.** The largest
+paint is the headline's text, so nothing waits on a download of its own;
+on mobile its render delay grew, and the median largest contentful paint
+went from about 1.1 s to 2.6 s (English) and 3.4 s (Japanese).
+Google Tag Manager's script (187 KB transferred) is the only third party
+and the only new script, and it used 106 to 372 ms of the main thread on
+mobile. Total blocking time on mobile has a median of 257 ms (English)
+and 82 ms (Japanese), against 0 before, and was 4.1 s in the worst
+English run. Desktop lost one
+point: largest paint about 0.24 s to 0.9–1.0 s.
+
+## Side by side (medians)
+
+| page | form factor | before, live | after, local (no analytics) | after, live |
+|---|---|---|---|---|
+| en | mobile | 100 / 100 / 100 / 100 | 100 / 100 / 100 / 100 | 92 / 100 / 100 / 100 |
+| en | desktop | 100 / 100 / 100 / 100 | 100 / 100 / 100 / 100 | 99 / 100 / 100 / 100 |
+| ja | mobile | 100 / 100 / 100 / 100 | 100 / 100 / 100 / 100 | 91 / 100 / 100 / 100 |
+| ja | desktop | 100 / 100 / 100 / 100 | 100 / 100 / 100 / 100 | 99 / 100 / 100 / 100 |
+| axe (critical / serious / moderate / minor), en and ja | | 0 / 1 / 0 / 1 | 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 |
+
+Scores are performance / accessibility / best practices / SEO.
