@@ -310,14 +310,17 @@ fn a_history_cursor_from_another_branch_or_made_up_is_refused() {
 #[test]
 fn the_token_is_asked_again_for_every_page_of_a_history() {
     let dir = TempDir::new("history-recheck");
-    let expires = SystemTime::now() + SECOND;
-    let mut session = session_until(store_with_history(&dir, 6), expires);
+    // The store first: a slow machine can take longer than the token's
+    // life to write it, and the first page must be read while it is good.
+    let store = store_with_history(&dir, 6);
+    let expires = SystemTime::now() + 2 * SECOND;
+    let mut session = session_until(store, expires);
     let arguments = json!({"key": GEMS, "limit": 2});
 
     let first = page(&mut session, "history", arguments.clone());
     let other_key = json!({"key": "player/7/gems", "after": first["next"]});
     let (outside, outside_is_error) = call(&mut session, "history", other_key);
-    std::thread::sleep(2 * SECOND + SECOND / 10);
+    std::thread::sleep(3 * SECOND + SECOND / 10);
     let (expired, expired_is_error) = call(&mut session, "history", after(&arguments, &first));
 
     assert!(outside_is_error, "{outside}");
@@ -451,12 +454,15 @@ fn a_diff_cursor_naming_other_commits_or_made_up_is_refused() {
 #[test]
 fn the_token_is_asked_again_for_every_page_of_a_diff() {
     let dir = TempDir::new("diff-recheck");
-    let expires = SystemTime::now() + SECOND;
-    let mut session = session_until(store_with_diff(&dir, 6), expires);
+    // The store first, as for the history: the first page is read while
+    // the token is good however long the store took to write.
+    let store = store_with_diff(&dir, 6);
+    let expires = SystemTime::now() + 2 * SECOND;
+    let mut session = session_until(store, expires);
     let arguments = json!({"from": "main", "to": "event", "limit": 2});
 
     let first = page(&mut session, "diff", arguments.clone());
-    std::thread::sleep(2 * SECOND + SECOND / 10);
+    std::thread::sleep(3 * SECOND + SECOND / 10);
     let (expired, is_error) = call(&mut session, "diff", after(&arguments, &first));
 
     assert!(is_error, "{expired}");
