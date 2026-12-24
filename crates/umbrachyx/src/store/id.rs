@@ -19,18 +19,18 @@ const GATHERED: usize = 1024;
 /// no two different commits hash alike.
 pub(super) fn commit_id(parent: Option<CommitId>, commit: &Commit) -> CommitId {
     let mut fields = Fields::new();
-    fields.push(b"umbrachyx commit");
-    fields.push(parent.as_ref().map_or(&[][..], |id| &id[..]));
+    fields.push_array(b"umbrachyx commit");
+    fields.push_id(parent.as_ref());
     fields.push(commit.branch.as_bytes());
     fields.push(commit.who.as_bytes());
     fields.push(commit.why.as_bytes());
-    fields.push(&[u8::from(commit.approved_by.is_some())]);
+    fields.push_array(&[u8::from(commit.approved_by.is_some())]);
     fields.push(commit.approved_by.as_deref().unwrap_or("").as_bytes());
-    fields.push(&commit.time.to_le_bytes());
-    fields.push(commit.merged.as_ref().map_or(&[][..], |id| &id[..]));
+    fields.push_array(&commit.time.to_le_bytes());
+    fields.push_id(commit.merged.as_ref());
     for edit in &commit.changes {
         fields.push(&edit.key);
-        fields.push(&[u8::from(edit.value.is_some())]);
+        fields.push_array(&[u8::from(edit.value.is_some())]);
         fields.push(edit.value.as_deref().unwrap_or_default());
     }
     fields.finish()
@@ -45,13 +45,21 @@ pub(super) fn commit_id(parent: Option<CommitId>, commit: &Commit) -> CommitId {
 /// 287 (the ignored test `what_naming_a_commit_costs` prints both). A
 /// commit too large to gather is fed as it comes, as before; the bytes
 /// hashed are the same either way.
+///
+/// The hasher for such a commit is boxed, and the fields are hashed in
+/// place: kept inline, it made this three times as large, and every
+/// commit named moved all of it at least once. The fields of a fixed
+/// length are copied as arrays, which takes a store or two and no call.
 struct Fields {
     gathered: [u8; GATHERED],
     /// How much of `gathered` is filled.
     len: usize,
     /// Holds what was gathered before, once a field did not fit.
-    hasher: Option<blake3::Hasher>,
+    hasher: Option<Box<blake3::Hasher>>,
 }
+
+/// The length a field is prefixed with.
+const PREFIX: usize = size_of::<u64>();
 
 impl Fields {
     fn new() -> Self {
@@ -64,31 +72,62 @@ impl Fields {
 
     fn push(&mut self, bytes: &[u8]) {
         let prefix = (bytes.len() as u64).to_le_bytes();
-        let end = self.len + prefix.len() + bytes.len();
+        let end = self.len + PREFIX + bytes.len();
         if end > GATHERED {
             return self.hand_on(&prefix, bytes);
         }
-        let (at, rest) = self.gathered[self.len..end].split_at_mut(prefix.len());
-        at.copy_from_slice(&prefix);
-        rest.copy_from_slice(bytes);
+        self.put_prefix(prefix);
+        self.gathered[self.len + PREFIX..end].copy_from_slice(bytes);
         self.len = end;
+    }
+
+    /// As [`Fields::push`], for a field whose length is known here.
+    fn push_array<const N: usize>(&mut self, bytes: &[u8; N]) {
+        let prefix = (N as u64).to_le_bytes();
+        let end = self.len + PREFIX + N;
+        if end > GATHERED {
+            return self.hand_on(&prefix, bytes);
+        }
+        self.put_prefix(prefix);
+        let at: &mut [u8; N] = (&mut self.gathered[self.len + PREFIX..end])
+            .try_into()
+            .expect("N bytes");
+        *at = *bytes;
+        self.len = end;
+    }
+
+    /// A commit's name, or no bytes for none.
+    fn push_id(&mut self, id: Option<&CommitId>) {
+        match id {
+            Some(id) => self.push_array(id),
+            None => self.push_array(&[]),
+        }
+    }
+
+    /// The length of the field that follows, where it goes.
+    fn put_prefix(&mut self, prefix: [u8; PREFIX]) {
+        let at: &mut [u8; PREFIX] = (&mut self.gathered[self.len..self.len + PREFIX])
+            .try_into()
+            .expect("PREFIX bytes");
+        *at = prefix;
     }
 
     /// Feeds the hasher what was gathered, then a field that did not
     /// fit beside it.
+    #[cold]
     fn hand_on(&mut self, prefix: &[u8], bytes: &[u8]) {
-        let hasher = self.hasher.get_or_insert_with(blake3::Hasher::new);
+        let hasher = self.hasher.get_or_insert_with(Box::default);
         hasher.update(&self.gathered[..self.len]);
         hasher.update(prefix);
         hasher.update(bytes);
         self.len = 0;
     }
 
-    fn finish(self) -> CommitId {
+    fn finish(&mut self) -> CommitId {
         let gathered = &self.gathered[..self.len];
-        match self.hasher {
+        match &mut self.hasher {
             None => *blake3::hash(gathered).as_bytes(),
-            Some(mut hasher) => *hasher.update(gathered).finalize().as_bytes(),
+            Some(hasher) => *hasher.update(gathered).finalize().as_bytes(),
         }
     }
 }
@@ -224,6 +263,59 @@ mod tests {
                     "values of {value_len} bytes"
                 );
             }
+        }
+    }
+
+    /// Many commits of every shape, drawn from a fixed seed: with and
+    /// without a parent, an approver and a merge, of no edits to many,
+    /// removals among them, and fields from empty to past what is
+    /// gathered. Each is named as when its fields were hashed one by one.
+    #[test]
+    fn many_commits_of_every_shape_are_named_as_before() {
+        let mut seed = 0x2545_F491_4F6C_DD1D_u64;
+        let mut below = move |bound: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % bound
+        };
+        let text = |len: u64| -> String {
+            (0..len)
+                .map(|at| char::from(b'a' + (at % 26) as u8))
+                .collect()
+        };
+        for n in 0..20_000 {
+            // Mostly short fields, as writes are; now and then long ones.
+            let mut len = |short: u64| {
+                if below(40) == 0 {
+                    below(3 * GATHERED as u64)
+                } else {
+                    below(short)
+                }
+            };
+            let edits = (0..[0, 1, 1, 1, 2, 3, 40][n % 7])
+                .map(|_| Edit {
+                    key: text(len(30)).into_bytes(),
+                    value: (len(5) != 0).then(|| vec![b'v'; len(64) as usize]),
+                })
+                .collect();
+            let commit = Commit {
+                branch: text(len(12)),
+                changes: edits,
+                who: text(len(20)),
+                why: text(len(8)),
+                approved_by: (len(4) == 0).then(|| text(len(20))),
+                time: len(u64::MAX),
+                merged: (len(7) == 0).then(|| [len(256) as u8; 32]),
+                once: None,
+            };
+            let parent = (len(3) != 0).then(|| [len(256) as u8; 32]);
+
+            assert_eq!(
+                commit_id(parent, &commit),
+                named_field_by_field(parent, &commit),
+                "commit {n}"
+            );
         }
     }
 
