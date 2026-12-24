@@ -1,9 +1,9 @@
 # Umbrachyx
 
-> An in-memory database that keeps every change as history: who made it, why,
-> and who approved it. An AI agent writes only to a branch of its own, and a
-> person reads the diff and approves before production changes. Redis protocol
-> for clients, MCP for agents. One node, MIT licence, written in Rust.
+> An in-memory database that keeps every change as history, where an AI
+> agent's writes wait on a branch until a person approves them. Each change
+> keeps who made it, why and who approved it. Redis protocol for clients, MCP
+> for agents. One node, MIT licence, written in Rust.
 
 This file is for AI assistants and agents reading the site. It is kept in the
 repository (`site/llms.txt`). It is a GitHub Pages project site, so the file

@@ -10,10 +10,10 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
 
-    <title>Umbrachyx — an in-memory database that keeps every change, with who made it and why</title>
+    <title>Umbrachyx — an in-memory database that keeps every change as history</title>
     <meta
       name="description"
-      content="Every change is kept with who made it, why, and who approved it, at memory speed. An AI agent's writes wait on a branch until a person reads the diff and approves."
+      content="An in-memory database that keeps every change as history, where an AI agent's writes wait on a branch until a person approves them. Each change keeps who made it, why and who approved it; clients speak the Redis protocol and agents connect through MCP."
     />
 
     <link rel="icon" type="image/png" href="icon.png" />
@@ -25,11 +25,11 @@
     <meta property="og:url" content="https://meta-taro.github.io/umbrachyx/" />
     <meta
       property="og:title"
-      content="Umbrachyx — an in-memory database that keeps every change, with who made it and why"
+      content="Umbrachyx — an in-memory database that keeps every change as history"
     />
     <meta
       property="og:description"
-      content="Every change is kept with who made it, why, and who approved it, at memory speed. An AI agent's writes wait on a branch until a person reads the diff and approves."
+      content="An in-memory database that keeps every change as history, where an AI agent's writes wait on a branch until a person approves them. Each change keeps who made it, why and who approved it; clients speak the Redis protocol and agents connect through MCP."
     />
     <meta property="og:image" content="https://meta-taro.github.io/umbrachyx/og.png" />
     <meta
@@ -39,11 +39,11 @@
     <meta name="twitter:card" content="summary_large_image" />
     <meta
       name="twitter:title"
-      content="Umbrachyx — an in-memory database that keeps every change, with who made it and why"
+      content="Umbrachyx — an in-memory database that keeps every change as history"
     />
     <meta
       name="twitter:description"
-      content="Every change is kept with who made it, why, and who approved it, at memory speed. An AI agent's writes wait on a branch until a person reads the diff and approves."
+      content="An in-memory database that keeps every change as history, where an AI agent's writes wait on a branch until a person approves them. Each change keeps who made it, why and who approved it; clients speak the Redis protocol and agents connect through MCP."
     />
     <meta name="twitter:image" content="https://meta-taro.github.io/umbrachyx/og.png" />
 
@@ -60,6 +60,122 @@
       title="llms.txt"
     />
     <meta name="robots" content="index,follow,max-image-preview:large" />
+    <link rel="sitemap" type="application/xml" href="sitemap.xml" />
+    <meta name="google-site-verification" content="rkE2Mg0ghcZ-H_UVv6_2hvQBgS3XpRj09SdzxDdAQlQ" />
+    <!--
+      Google Analytics 4, page views only. It loads only on the published
+      site, so a copy opened from a clone or in CI sends nothing.
+    -->
+    <script>
+      if (location.hostname === "meta-taro.github.io") {
+        window.dataLayer = window.dataLayer || [];
+        window.gtag = function () {
+          window.dataLayer.push(arguments);
+        };
+        window.gtag("js", new Date());
+        window.gtag("config", "G-NQTG8SG4W4");
+        var ga = document.createElement("script");
+        ga.async = true;
+        ga.src = "https://www.googletagmanager.com/gtag/js?id=G-NQTG8SG4W4";
+        document.head.appendChild(ga);
+      }
+    </script>
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebSite",
+        "name": "Umbrachyx",
+        "url": "https://meta-taro.github.io/umbrachyx/",
+        "inLanguage": "en",
+        "description": "An in-memory database that keeps every change as history, where an AI agent's writes wait on a branch until a person approves them."
+      }
+    </script>
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": "Umbrachyx",
+        "url": "https://meta-taro.github.io/umbrachyx/",
+        "description": "An in-memory database that keeps every change as history, where an AI agent's writes wait on a branch until a person approves them.",
+        "inLanguage": "en",
+        "applicationCategory": "DeveloperApplication",
+        "operatingSystem": "Linux, macOS, Windows",
+        "license": "https://opensource.org/licenses/MIT",
+        "image": "https://meta-taro.github.io/umbrachyx/og.png",
+        "sameAs": [
+          "https://github.com/meta-taro/umbrachyx"
+        ],
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        }
+      }
+    </script>
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "FAQPage",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "Can it replace Valkey or Redis?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Existing clients connect: the server speaks enough of the Redis protocol for them. But it is not a faster Valkey. Choose it when the questions are \"who changed this, why, and who approved it\"."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Does everything have to keep its history?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "No. A table can be declared to keep only current values, for sessions, caches and counters. Those writes are not reviewed and cannot be undone."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How does an agent connect?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Through MCP (umbrachyx mcp) or the Redis protocol, with a token a person issued for one branch, some keys, a purpose and an expiry."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How much memory does the history take?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "About 620 bytes for each overwrite, all of it in memory, and nothing removes old history yet. Size it for the number of writes, not the number of keys."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Can data be deleted for good?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Yes. Values are encrypted under a key per subject; destroying the key makes them unreadable, and the shape of the history stays."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Is it ready for production?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Version 0.3.0 takes every write on one server; it can keep a backup while it runs, and read-only followers can answer reads, both still for trials. Try it and measure it; do not make it the only copy of data you need."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "What does a later version do with my data?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "It opens the log this version wrote. The key file and the UMBRA.* commands may still change."
+            }
+          }
+        ]
+      }
+    </script>
   </head>
   <body>
     <div class="stars far" aria-hidden="true"></div>
@@ -258,7 +374,7 @@
                 <th>A second</th>
                 <th class="n">Umbrachyx</th>
                 <th class="n">Valkey</th>
-                <th></th>
+                <th><span class="sr-only">Compared with Valkey</span></th>
               </tr>
             </thead>
             <tbody>
@@ -642,7 +758,7 @@
           arm64; what each version holds is on
           <a href="https://github.com/meta-taro/umbrachyx/releases">the releases page</a>.
         </p>
-        <pre>
+        <pre tabindex="0" role="region" aria-label="Commands to start the server">
 $ docker run -d --name umbrachyx -p 127.0.0.1:6380:6380 -v umbrachyx-data:/data ghcr.io/meta-taro/umbrachyx
 $ valkey-cli -p 6380 set player/42/gems 100
 OK
@@ -762,6 +878,12 @@ $ valkey-cli -p 6380 umbra.history app player/42/gems
         from <i>umbra</i> (shadow) and <i>tachyon</i> (the particle supposed to outrun light):
         the current value is the light, and its history is the shadow already there before the
         light arrives.
+        <p id="analytics-notice" class="notice">
+          This page counts its views with Google Analytics, which sets cookies. To opt out,
+          refuse cookies in your browser or install
+          <a href="https://tools.google.com/dlpage/gaoptout">Google's opt-out add-on</a>.
+          Umbrachyx itself, the database, collects and sends no usage data.
+        </p>
       </footer>
     </div>
   </body>

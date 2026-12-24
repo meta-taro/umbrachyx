@@ -3049,3 +3049,21 @@ to it (compaction), which touches the one part everything else rests on.
   that the policy keeps.
 - **What a policy means across branches is open**: whether compacting a
   column on `main` also compacts it on a branch that has not merged yet.
+
+## The landing page counts its views (Google Analytics)
+
+The landing page (`site/`) loads Google Analytics 4 to count page views,
+and nothing else: no custom events. It is the only way to tell whether
+the page is found at all, and Search Console, which tells which searches
+lead to it, is set up beside it.
+
+- **Only the published site loads it.** The loader checks the host, so a
+  copy opened from a clone, served locally or checked in CI sends
+  nothing, and local measurements do not count as visits.
+- **Each page says so**, in its footer: that it uses cookies, and how to
+  opt out (refuse cookies, or Google's opt-out add-on).
+- **The database is not touched by this.** Umbrachyx itself collects and
+  sends no usage data; the only connections it opens are the ones it is
+  told to (a follower to its primary).
+- **Stop it** if the numbers are not looked at: a page that sets cookies
+  for nothing is worse than one that sets none.
