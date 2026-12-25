@@ -57,6 +57,8 @@ mod merge;
 mod once;
 mod plain;
 mod reads;
+#[cfg(test)]
+mod reopen_tests;
 mod replica;
 mod replicas;
 mod seal;
@@ -85,8 +87,14 @@ pub use view::View;
 
 /// How many cells wait beside a tree while a log is replayed: the store
 /// answers nobody until it is open, and the cells of many records enter
-/// the tree at the cost of few.
-const CELLS_WAIT_TO_OPEN: usize = 65_536;
+/// the tree at the cost of few. Only the newest cell of each key waits,
+/// so a log over fewer keys than this puts its cells in once, at the
+/// end. Cells that enter a tree of a million keys 65,536 at a time land
+/// in nearly every leaf each time, and opening a log of five million
+/// writes over a million keys rebuilt most of the tree 76 times: with
+/// this bound it took 23% fewer instructions and peaked 4% lower
+/// (`docs/decisions.md`, "Opening a log puts its cells in once").
+const CELLS_WAIT_TO_OPEN: usize = 1 << 20;
 
 /// The branch that holds live data. It exists from the start.
 pub const MAIN_BRANCH: &str = "main";
@@ -694,7 +702,9 @@ impl<S: Storage, C: Clock> Store<S, C> {
         keys: Option<Keys<Box<dyn KeyStorage + Send>>>,
         clock: C,
     ) -> Result<Self, StoreError> {
-        Self::replay_as(storage, clock, keys.map(Sealer::new), false, true).map(|(store, _)| store)
+        let sealer = keys.map(Sealer::new);
+        Self::replay_as(storage, clock, sealer, false, true, CELLS_WAIT_TO_OPEN)
+            .map(|(store, _)| store)
     }
 
     /// Whether this store can answer about the past. One opened with
@@ -735,15 +745,18 @@ impl<S: Storage, C: Clock> Store<S, C> {
         sealer: Option<Sealer>,
         keep: bool,
     ) -> Result<(Self, Vec<Replayed>), StoreError> {
-        Self::replay_as(storage, clock, sealer, keep, false)
+        Self::replay_as(storage, clock, sealer, keep, false, CELLS_WAIT_TO_OPEN)
     }
 
+    /// As [`Self::replay`], holding current values only if asked, with
+    /// up to `cells_wait` cells beside each tree until the last record.
     fn replay_as(
         storage: S,
         clock: C,
         sealer: Option<Sealer>,
         keep: bool,
         current_only: bool,
+        cells_wait: usize,
     ) -> Result<(Self, Vec<Replayed>), StoreError> {
         // A record at a time: all of a log's records decoded at once
         // take several times the log's bytes, for as long as it is read.
@@ -771,7 +784,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
             plain: Arc::new(plain::PlainMap::new()),
             unsynced: unsynced::Unsynced::default(),
             current_only,
-            cells_wait: CELLS_WAIT_TO_OPEN,
+            cells_wait,
             onces: once::Onces::default(),
             pending_reads: crate::log::ReadBatch::default(),
             kept_reads,
