@@ -3323,3 +3323,13 @@ lead to it, is set up beside it.
   told to (a follower to its primary).
 - **Stop it** if the numbers are not looked at: a page that sets cookies
   for nothing is worse than one that sets none.
+- **It is fetched after the page has loaded.** Fetched while the page
+  was drawn, it held a phone's first paint back from about 1.1 s to
+  2.6–3.4 s (Lighthouse performance 100 to 91–92); fetched once the page
+  has loaded and the browser is idle, the paint is back to about 1.2 s
+  and performance is 93–96, the rest being the tag's own work
+  (`docs/lighthouse/`).
+- **Not taken: fetching it only at the first scroll or tap.** It would
+  bring performance back to 100, but a visit that ends without either
+  would not be counted, and those are the visits that say the page is
+  not working.
