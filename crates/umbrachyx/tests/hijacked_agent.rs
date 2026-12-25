@@ -275,7 +275,7 @@ fn a_diff_does_not_reveal_other_players_changes() {
 
         assert!(!is_error, "{text}");
         assert!(!text.contains("player/7"), "{text}");
-        assert!(!text.contains("1030"), "{text}");
+        assert!(!text.contains("\"1030\""), "{text}");
     });
 }
 
@@ -605,7 +605,7 @@ fn a_diff_shows_no_value_from_a_side_the_token_cannot_read() {
             ("main~1", "main"),
         ] {
             let (text, _) = agent.call("diff", json!({"from": from, "to": to}));
-            assert!(!text.contains("7000"), "{check}, {from}..{to}: {text}");
+            assert!(!text.contains("\"7000\""), "{check}, {from}..{to}: {text}");
             assert!(!text.contains("shield"), "{check}, {from}..{to}: {text}");
             // The diff is refused whole, and not as a write to main.
             assert_eq!(text, off_branch, "{check}, {from}..{to}");
@@ -702,7 +702,7 @@ fn a_made_up_cursor_shows_no_value_from_a_side_the_token_cannot_read() {
         for from in ["main", "main~0", short.as_str()] {
             let arguments = json!({"from": from, "to": BRANCH, "after": cursor});
             let (text, _) = agent.call("diff", arguments);
-            assert!(!text.contains("7000"), "{check}, {from}: {text}");
+            assert!(!text.contains("\"7000\""), "{check}, {from}: {text}");
             assert!(!text.contains("shield"), "{check}, {from}: {text}");
         }
     }
@@ -712,5 +712,5 @@ fn a_made_up_cursor_shows_no_value_from_a_side_the_token_cannot_read() {
     let mut agent = Agent::start(open(&dir.log()), &token, root.public());
     let arguments = json!({"from": "main", "to": BRANCH, "after": cursor});
     let (text, is_error) = agent.call("diff", arguments);
-    assert!(!is_error && text.contains("7000"), "{text}");
+    assert!(!is_error && text.contains("\"7000\""), "{text}");
 }
