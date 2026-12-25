@@ -252,6 +252,16 @@ class RangeTest(GuardTest):
         out = self.repo.guard("range", "HEAD~1", "HEAD")
         self.assertEqual(out.returncode, 0, out.stderr)
 
+    def test_a_public_log_names_the_file_but_not_the_word(self):
+        self.repo.stage("a.md", "forbiddenword\n")
+        self.repo.git("commit", "-q", "-m", "docs: secret.name\n\nWhy.")
+        self.repo.env["UMBRACHYX_GUARD_HIDE_WORDS"] = "1"
+        out = self.repo.guard("range", "HEAD~1", "HEAD")
+        self.assertEqual(out.returncode, 1, out.stderr)
+        self.assertIn("a.md", out.stderr)
+        self.assertNotIn("forbiddenword", out.stderr)
+        self.assertNotIn("secret.name", out.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

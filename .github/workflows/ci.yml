@@ -7,7 +7,8 @@
 # Security posture: least privilege (`contents: read`; only the job that
 # publishes the image and the one that names a pushed version may also
 # write packages, with the run's own token),
-# no stored secrets read, and only first-party actions. The toolchain
+# one stored secret read (the list of words the hooks job keeps out of the
+# repository), and only first-party actions. The toolchain
 # comes from `rust-toolchain.toml` through the rustup already on the
 # runner, not from a third-party action.
 name: ci
@@ -245,9 +246,42 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Commit hook tests
         run: python3 -m unittest discover -s .githooks -p 'test_*.py' -v
+
+      # The same check the hooks make, on the commits this run is for, since
+      # a commit can be made without the local hooks or in GitHub's pages.
+      # The list is a secret because it is made of the names it keeps out.
+      # A pull request from a fork is not given secrets, so it is checked
+      # once it reaches this repository; here an empty list fails the run.
+      - name: Names and in-house terms
+        env:
+          OSS_DENY_WORDS: ${{ secrets.OSS_DENY_WORDS }}
+          EVENT: ${{ github.event_name }}
+          FROM_FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          UMBRACHYX_GUARD_HIDE_WORDS: '1'
+        run: |
+          if [ "$EVENT" = pull_request ] && [ "$FROM_FORK" = true ]; then
+            echo "A pull request from a fork has no secrets; checked after it is merged."
+            exit 0
+          fi
+          export UMBRACHYX_DENY_WORDS="$RUNNER_TEMP/deny-words.txt"
+          printf '%s\n' "$OSS_DENY_WORDS" > "$UMBRACHYX_DENY_WORDS"
+          python3 -I .githooks/guard.py list
+          case "$EVENT" in
+            pull_request) from=$PR_BASE; to=$PR_HEAD ;;
+            push) from=$PUSH_BEFORE; to=$GITHUB_SHA ;;
+            *) exit 0 ;;
+          esac
+          if ! git cat-file -e "$from^{commit}" 2>/dev/null; then
+            from=$(git rev-parse "$to~1")
+          fi
+          python3 -I .githooks/guard.py range "$from" "$to"
 
   site:
     # The landing page: its head, sitemap and structured data, then the

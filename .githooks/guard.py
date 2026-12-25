@@ -59,7 +59,12 @@ def deny_list() -> re.Pattern:
 
 
 def listed_words(pattern: re.Pattern, text: str) -> List[str]:
-    return sorted({m.group(0) for m in pattern.finditer(BASE64_RUN.sub(" ", text))})
+    found = sorted({m.group(0) for m in pattern.finditer(BASE64_RUN.sub(" ", text))})
+    # A public CI log is read by anyone, and the runner masks only the whole
+    # list, not each word in it, so there the word itself is not printed.
+    if found and os.environ.get("UMBRACHYX_GUARD_HIDE_WORDS"):
+        return ["(not shown in this log)"]
+    return found
 
 
 def comment_kind(path: str) -> Optional[str]:
