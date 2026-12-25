@@ -1,0 +1,5 @@
+#!/bin/sh
+# Refuses a message with no body, a listed word or who asked, and one that
+# does not say why each comment the commit adds is needed (.githooks/guard.py).
+set -eu
+exec python3 -I "$(dirname "$0")/guard.py" message "$1"

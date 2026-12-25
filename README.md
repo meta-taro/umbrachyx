@@ -560,6 +560,16 @@ git config core.hooksPath .githooks
 
 Commits that touch no Rust or Cargo file skip the checks.
 
+The same hooks keep names and in-house terms out of the repository: every
+commit's added lines and message are read against a list of words kept
+outside it (`UMBRACHYX_DENY_WORDS`, by default `~/.claude/deny-words.txt`),
+a message needs a body saying why, and each comment a commit adds needs one
+line under `Comment intent:` saying why it is there. A push is refused while
+the list is missing or empty. CI reads each pull request and push against
+the same list, kept as a repository secret, without printing the words.
+`.githooks/guard.py` holds the checks and `.githooks/test_guard.py` their
+tests.
+
 ## License
 
 [MIT](LICENSE)

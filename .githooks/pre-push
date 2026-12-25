@@ -1,0 +1,15 @@
+#!/bin/sh
+# Refuses a push while the list of words is missing or empty, so the checks
+# cannot pass by having nothing to look for, and reads what is being pushed
+# once more, since a commit can be made without the local hooks.
+set -eu
+top=$(dirname "$0")
+python3 -I "$top/guard.py" list
+zero=0000000000000000000000000000000000000000
+while read -r _local_ref local_sha _remote_ref remote_sha; do
+    [ "$local_sha" = "$zero" ] && continue
+    if [ "$remote_sha" = "$zero" ]; then
+        remote_sha=$(git merge-base "$local_sha" origin/develop 2>/dev/null || git rev-list --max-parents=0 "$local_sha" | tail -n 1)
+    fi
+    python3 -I "$top/guard.py" range "$remote_sha" "$local_sha"
+done
