@@ -126,7 +126,11 @@ fn a_tokens_reads_are_recorded_with_its_holder_and_keys() {
             .as_u64()
             .is_some_and(|time| time > 0)
     );
-    assert!(!answer.to_string().contains("530"), "no value is recorded");
+    let recorded = answer.to_string();
+    assert!(
+        !recorded.contains("\"530\"") && !recorded.contains("NTMw"),
+        "no value is recorded"
+    );
 }
 
 #[test]
