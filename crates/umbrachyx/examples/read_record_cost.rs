@@ -107,7 +107,6 @@ fn serve(dir: &std::path::Path, root: &KeyPair) -> std::net::SocketAddr {
         .collect();
     store.commit(MAIN_BRANCH, edits, by).expect("fills");
     store.create_branch(BRANCH, MAIN_BRANCH).expect("branches");
-    // Kept for as long as the process runs.
     let committer = Box::leak(Box::new(Committer::start(store)));
     let server = Server::new(BRANCH, committer.writer(), committer.reader())
         .expect("serves")
