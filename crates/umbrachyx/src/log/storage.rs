@@ -173,7 +173,6 @@ impl FileStorage {
         self.beside(&format!(".base-{records}"))
     }
 
-    /// Zeroes the file from `from` up to `to`.
     fn zero(&mut self, from: u64, to: u64) -> io::Result<()> {
         let zeros = vec![0; ZERO_CHUNK];
         let mut file = self.file();

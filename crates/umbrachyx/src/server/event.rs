@@ -225,7 +225,6 @@ fn sync_when_due(writer: &Writer, due: Option<Instant>, sync_every: Duration) ->
     writer.has_unsynced_puts().then(|| started + sync_every)
 }
 
-/// The sooner of two times, if there is either.
 fn earliest(first: Option<Instant>, second: Option<Instant>) -> Option<Instant> {
     match (first, second) {
         (Some(first), Some(second)) => Some(first.min(second)),
