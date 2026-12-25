@@ -236,6 +236,19 @@ jobs:
             bench-*.csv
             bench-*.txt
 
+  hooks:
+    # The commit hooks' own tests. The list of words is not on the runner,
+    # so the tests bring a made-up one.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Commit hook tests
+        run: python3 -m unittest discover -s .githooks -p 'test_*.py' -v
+
   site:
     # The landing page: its head, sitemap and structured data, then the
     # page itself in Chrome (axe, keyboard, narrow screens, reduced motion).

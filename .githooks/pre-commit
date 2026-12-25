@@ -9,6 +9,10 @@
 
 set -eu
 
+# Names and in-house terms are refused before anything else, on every
+# commit, docs-only ones included (.githooks/guard.py says where the list is).
+python3 -I "$(git rev-parse --show-toplevel)/.githooks/guard.py" staged
+
 # Commits that touch no Rust, Cargo or toolchain file cannot change what
 # these checks see, so they skip them (docs-only commits stay quick).
 CHECKED_PATHS='\.rs$|(^|/)Cargo\.(toml|lock)$|^rust-toolchain\.toml$'
