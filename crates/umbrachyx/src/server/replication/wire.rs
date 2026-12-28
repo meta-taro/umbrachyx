@@ -198,12 +198,12 @@ pub(super) enum Arrived<T> {
     Whole(T),
 }
 
-/// Reads the reply to an ask from the start of `input`. An error is a
-/// reply that is no answer: the server said why, or it is not one of
-/// ours.
 /// The most that is kept of a line a server refused with.
 const MAX_REFUSAL_CHARS: usize = 300;
 
+/// Reads the reply to an ask from the start of `input`. An error is a
+/// reply that is no answer: the server said why, or it is not one of
+/// ours.
 pub(super) fn read_answer(input: &[u8]) -> Result<Arrived<Result<Sent, Refusal>>, String> {
     let Some(line_end) = input.windows(2).position(|pair| pair == b"\r\n") else {
         return Ok(Arrived::Part(None));

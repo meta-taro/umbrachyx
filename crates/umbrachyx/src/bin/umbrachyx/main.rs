@@ -229,13 +229,13 @@ fn main() -> ExitCode {
     }
 }
 
-/// Positional arguments and `--name value` options, in order.
 /// How far ahead of its records a server zeroes its log, at a time.
 const LOG_RESERVE: u64 = 16 * 1024 * 1024;
 
 /// Options that take no value.
 const FLAGS: &[&str] = &["require-auth", "current-values-only", "check", "status"];
 
+/// Positional arguments and `--name value` options, in order.
 struct Args {
     positional: Vec<String>,
     options: HashMap<String, String>,

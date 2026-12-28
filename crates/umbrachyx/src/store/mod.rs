@@ -1071,7 +1071,6 @@ impl<S: Storage, C: Clock> Store<S, C> {
         self.tables.engine_of(key)
     }
 
-    /// Every subject erased, oldest first.
     /// How many records the log held once its last erasure was written,
     /// or `None` if nothing was erased: a copy of the log that holds at
     /// least as many holds the record of every erasure.
@@ -1087,6 +1086,7 @@ impl<S: Storage, C: Clock> Store<S, C> {
         self.erased_through = Some(at);
     }
 
+    /// Every subject erased, oldest first.
     pub fn erasures(&self) -> &[Erasure] {
         &self.erasures
     }
@@ -2046,9 +2046,6 @@ pub fn hex(id: &CommitId) -> String {
     id.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Opens `value` for `key` with the keys in `ring`, or passes it through
-/// when values are not encrypted. A value whose key is gone reads as
-/// absent.
 /// What `commit` adds to a record's payload, in bytes.
 fn written_len(commit: &Commit) -> usize {
     commit_len(
@@ -2062,6 +2059,9 @@ fn written_len(commit: &Commit) -> usize {
     )
 }
 
+/// Opens `value` for `key` with the keys in `ring`, or passes it through
+/// when values are not encrypted. A value whose key is gone reads as
+/// absent.
 fn reveal(ring: Option<&Ring>, key: &[u8], value: Option<Bytes>) -> Option<Bytes> {
     match ring {
         None => value,
