@@ -143,10 +143,10 @@ pub enum Engine {
 }
 
 impl Engine {
-    /// The name tools see and the command line takes.
     /// Every engine, in the order their names are listed to a person.
     pub const ALL: [Self; 4] = [Self::History, Self::Latest, Self::Plain, Self::PlainAsync];
 
+    /// The name tools see and the command line takes.
     pub const fn name(self) -> &'static str {
         match self {
             Self::History => "history",

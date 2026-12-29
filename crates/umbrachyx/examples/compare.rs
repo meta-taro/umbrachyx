@@ -8,7 +8,7 @@
 //! With `dolt-dir`, also writes the same records as `inventory.csv` and the
 //! same ten changes as `changes.sql`, for `bench/dolt.sh` to load into Dolt.
 //!
-//! Everything runs in this process: there is no Umbrachyx server yet, so no
+//! Everything runs in this process, with no server in between, so no
 //! number here includes a network round trip.
 
 use std::hint::black_box;
