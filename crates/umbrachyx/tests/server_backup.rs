@@ -169,6 +169,11 @@ fn a_place_that_has_gone_is_not_made_again() {
     let mut client = serve(store(&dir.0.join("log")), &dir.backup());
     set(&mut client, "player/1/gems", "100");
     dir.wait_for_a_backup_with("player/1/gems", "100");
+    // The files can be whole before the backup has returned to the
+    // server; a place removed in between was never held, and is made.
+    backup_status_when(&mut client, |status| {
+        status["records"].is_u64() && status["records"] == status["store_records"]
+    });
 
     std::fs::remove_dir_all(dir.backup()).expect("removes the backup");
     for round in 0..50 {
@@ -177,6 +182,7 @@ fn a_place_that_has_gone_is_not_made_again() {
     }
 
     assert!(!dir.backup().exists());
+    backup_status_when(&mut client, |status| status["failing"] == true);
 }
 
 /// How long each of the SETs sent one after another took, until told
